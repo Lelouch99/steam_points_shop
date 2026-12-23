@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"steam_points_shop/internal/catalogue"
@@ -42,11 +44,20 @@ func (l *fakeLibrary) Refresh(ctx context.Context, id string) (steamuser.Games, 
 type site struct {
 	http.Handler
 	lib *fakeLibrary
+	now *time.Time // what the server takes the time to be
 }
+
+// during the Winter Sale 2026: the last Steam Sale to have ended is the Autumn Sale, on 8 October
+var midWinterSale = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
 func newSite(t *testing.T, account string, owned ...int64) site {
 	t.Helper()
-	fake := steamtest.New(t)
+	return siteOf(t, steamtest.New(t), account, owned...)
+}
+
+// siteOf serves the catalogue this fake Steam returns.
+func siteOf(t *testing.T, fake *steamtest.Fake, account string, owned ...int64) site {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "catalogue.db")
 	im := &catalogue.Importer{BaseURL: fake.URL, Key: steamtest.Key, Pace: time.Microsecond}
 	if err := im.Import(context.Background(), path); err != nil {
@@ -58,8 +69,10 @@ func newSite(t *testing.T, account string, owned ...int64) site {
 	}
 	t.Cleanup(func() { store.Close() })
 	lib := &fakeLibrary{games: owned}
-	srv := &web.Server{Store: func() *catalogue.Store { return store }, Identity: fakeIdentity(account), Library: lib}
-	return site{srv.Handler(), lib}
+	now := midWinterSale
+	srv := &web.Server{Store: func() *catalogue.Store { return store }, Identity: fakeIdentity(account), Library: lib,
+		Now: func() time.Time { return now }}
+	return site{srv.Handler(), lib, &now}
 }
 
 func mySite(t *testing.T) site { return newSite(t, "76561198000000001", 440, 1145360) }
@@ -134,11 +147,12 @@ func equal(t *testing.T, got, want any) {
 
 func TestOpensOnOwnedGamesGroupedByGameMostExpensiveFirst(t *testing.T) {
 	body := mySite(t).get(t, "/")
-	equal(t, headings(body), []string{"Hades", "Steam Deck", "Steam Winter Sale 2026", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"})
+	// the latest Featured Event first, then A to Z
+	equal(t, headings(body), []string{"Steam Winter Sale 2026", "Hades", "Steam Deck", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"})
 	equal(t, status(body), "90 Items in 7 games")
-	equal(t, cards(body)[0], "Hades Profile") // 10,000 pts
+	equal(t, cards(body)[12], "Hades Profile") // 10,000 pts, after the Featured Event's row of 12
 	has(t, body, "All 28", "All 35", "Catalogue updated "+time.Now().Format("2 January 2006"), "not affiliated with Valve")
-	lacks(t, body, "Counter-Strike", ">Clear</a>", ">Owned</span>")
+	lacks(t, body, "Counter-Strike", ">Reset</a>", ">Owned</span>")
 }
 
 func TestOwnedGamesPagesAreMarkedPrivate(t *testing.T) {
@@ -205,7 +219,7 @@ func TestFreeShowsOnlyItemsThatCostNothing(t *testing.T) {
 	// nothing listed in the recorded catalogue is free; the card's wording is checked in types_test.go
 	body := mySite(t).get(t, "/?max=free&games=all&show=all")
 	equal(t, status(body), "0 Items")
-	has(t, body, `<option value="free" selected>Free</option>`, "Filters (1)", `id="clear" href="/?games=all&amp;show=all"`)
+	has(t, body, `<option value="free" selected>Free</option>`, "Filters (1)", `id="reset" href="/"`)
 }
 
 func TestSearchMatchesGameAndItemNames(t *testing.T) {
@@ -316,31 +330,27 @@ func TestEmptyStatesOfferAWayOut(t *testing.T) {
 	has(t, body, "No matches", "1 in Steam Items.", ">Steam Items</a>")
 	lacks(t, body, "other games")
 	body = s.get(t, "/?q=zzzz")
-	has(t, body, "No matches", "Check the spelling, or try fewer words.", ">Clear</a>")
+	has(t, body, "No matches", "Check the spelling, or try fewer words.", ">Reset</a>")
 	lacks(t, body, "Try fewer filters")
 	body = s.get(t, "/?q=zzzz&type=Emoticon")
-	has(t, body, "Try fewer filters or a shorter search.", ">Clear</a>")
-}
-
-func TestClearFiltersLeavesOnlyGamesIOwnAlone(t *testing.T) {
-	body := mySite(t).get(t, "/?q=spy&type=Emoticon&max=500&steam=0&games=all&sort=title&gsort=count")
-	has(t, body, `id="clear" href="/?games=all&amp;gsort=count&amp;sort=title"`, "Filters (3)")
+	has(t, body, "Try fewer filters or a shorter search.", ">Reset</a>")
 }
 
 func TestUnusableParametersFallBackToDefaults(t *testing.T) {
 	s := mySite(t)
 	body := s.get(t, "/?sort=bogus&dir=up&gsort=bogus&gdir=x&max=7&show=sideways&type=Nope&games=some&steam=maybe&offset=-5&app=x")
 	equal(t, status(body), "90 Items in 7 games")
-	equal(t, cards(body)[0], "Hades Profile")
+	equal(t, headings(body)[:2], []string{"Steam Winter Sale 2026", "Hades"})
+	equal(t, cards(body)[12], "Hades Profile")
 }
 
 func TestFormSubmissionBecomesACanonicalAddress(t *testing.T) {
 	s := mySite(t)
-	rec := s.do("GET", "/?f=1&q=&owned=1&steam=1&type=Emoticon&type=Background&max=0&show=game&sort=cost&gsort=name", "HX-Request", "true")
+	rec := s.do("GET", "/?f=1&q=&owned=1&steam=1&feat=1&type=Emoticon&type=Background&max=0&show=game&sort=cost&gsort=name", "HX-Request", "true")
 	equal(t, rec.Header().Get("HX-Push-Url"), "/?type=Background%2CEmoticon")
-	// both switches unticked: the form sends neither field
+	// every switch unticked: the form sends none of their fields
 	rec = s.do("GET", "/?f=1&q=&max=0&show=game&sort=cost", "HX-Request", "true")
-	equal(t, rec.Header().Get("HX-Push-Url"), "/?games=all&steam=0")
+	equal(t, rec.Header().Get("HX-Push-Url"), "/?feat=0&games=all&steam=0")
 }
 
 func TestWithoutAProfileTheWholeCatalogueStaysBrowsable(t *testing.T) {
@@ -408,4 +418,96 @@ func TestStaticFilesAndSecurityHeaders(t *testing.T) {
 	if rec := s.do("GET", "/static/"); rec.Code == 200 && strings.Contains(rec.Body.String(), "page.html") {
 		t.Errorf("the static folder lists more than static files")
 	}
+}
+
+func TestGamesSortByDateNewestFirst(t *testing.T) {
+	s := mySite(t)
+	body := s.get(t, "/?gsort=new")
+	// newest Items: Winter Collection 17 December 2026, the Winter Sale 15 December 2026, a 2019 sale's late Item of October 2025
+	equal(t, headings(body)[:3], []string{"Winter Collection - 2026", "Steam Winter Sale 2026", "Winter Sale Event 2019"})
+	has(t, body, `<option value="new" selected>Date</option>`, `href="/?gdir=asc&amp;gsort=new"`)
+	equal(t, headings(s.get(t, "/?gsort=new&gdir=asc"))[0], "Team Fortress 2") // nothing newer than February 2021
+}
+
+func TestNewItemsCarryATagAndCanBeFilteredTo(t *testing.T) {
+	s := mySite(t)
+	const tag = `<span class="pill new">New</span>`
+	// added since 8 October 2026: the Winter Sale's 19 listed Items (its auto-generated bundle is dropped) and the Winter Collection badge
+	body := s.get(t, "/?new=1")
+	equal(t, status(body), "20 Items in 2 games")
+	equal(t, headings(body), []string{"Steam Winter Sale 2026", "Winter Collection - 2026"})
+	has(t, body, `name="new" value="1" checked`, `title="Added since the Autumn Sale 2026 ended"`, "Filters (1)",
+		`id="reset" href="/"`, `href="/?dir=asc&amp;new=1"`)
+	equal(t, count(body, "Seasonal Badge"), "1")
+	if n := strings.Count(s.get(t, "/?new=1&show=all"), tag); n != 20 {
+		t.Errorf("%d cards tagged New, want 20", n)
+	}
+
+	old := s.get(t, "/?steam=0") // Hades and Team Fortress 2: nothing since 2023
+	lacks(t, old, tag, `name="new" value="1" checked`, "new=1")
+	has(t, s.get(t, "/?q=frosty"), tag, `, Game Profile, new, includes `)
+
+	*s.now = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC) // before any Steam Sale on record has ended
+	equal(t, status(s.get(t, "/?new=1")), "0 Items")
+	lacks(t, s.get(t, "/"), tag, "Added since")
+}
+
+func TestTheLatestFeaturedEventComesFirst(t *testing.T) {
+	s := mySite(t)
+	alphabetical := []string{"Hades", "Steam Deck", "Steam Winter Sale 2026", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"}
+	body := s.get(t, "/")
+	equal(t, headings(body), []string{"Steam Winter Sale 2026", "Hades", "Steam Deck", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"})
+	has(t, body, "All 19", `name="feat" value="1" checked`, `title="Show the latest Steam event first"`)
+	lacks(t, body, "feat=0", ">Reset</a>")
+
+	off := s.get(t, "/?feat=0")
+	equal(t, headings(off), alphabetical)
+	has(t, off, `href="/?dir=asc&amp;feat=0"`)
+	lacks(t, off, `name="feat" value="1" checked`, "Filters (")         // an order, not a filter
+	equal(t, headings(s.get(t, "/?f=1&owned=1&steam=1")), alphabetical) // the form, with the switch off
+
+	equal(t, headings(s.get(t, "/?q=sale")), []string{"Steam Winter Sale 2026", "Winter Sale Event 2019"}) // a search is left alone
+	equal(t, headings(s.get(t, "/?gdir=desc"))[0], "Winter Sale Event 2019")                               // so is any other order
+	equal(t, headings(s.get(t, "/?type=Emoticon"))[0], "Steam Winter Sale 2026")                           // filters apply inside it
+}
+
+func TestEveryGameAppearsOnceAcrossPagesBehindTheFeaturedEvent(t *testing.T) {
+	// the Winter Sale, with a Game Profile, and 45 games: three pages of 20 sections
+	defs := []string{
+		`{"appid":5612210,"defid":1,"type":1,"community_item_class":8,"point_cost":"5000","community_item_data":{"item_title":"Profile"}}`,
+		`{"appid":5612210,"defid":2,"type":1,"community_item_class":3,"point_cost":"500","community_item_data":{"item_title":"Snow"}}`,
+	}
+	want := []string{"Steam Winter Sale 2026"}
+	for app := 100; app < 145; app++ {
+		defs = append(defs, fmt.Sprintf(`{"appid":%d,"defid":%d,"type":1,"community_item_class":3,"point_cost":"500","community_item_data":{"item_title":"Item"}}`, app, app))
+		want = append(want, fmt.Sprintf("App %d", app)) // Steam's app list has no name for these
+	}
+	page := &fstest.MapFile{Data: []byte(`{"response":{"total_count":47,"definitions":[` + strings.Join(defs, ",") + `]}}`)}
+	fake := steamtest.New(t)
+	fake.Pages = fstest.MapFS{"all-start.json": page, "direct-start.json": page}
+	s := siteOf(t, fake, "")
+
+	body := s.get(t, "/")
+	got := headings(body)
+	pages := 1
+	for next := all(body, `<div class="more" hx-get="([^"]*)"`); len(next) == 1; pages++ {
+		body = s.do("GET", next[0], "HX-Request", "true").Body.String()
+		got = append(got, headings(body)...)
+		next = all(body, `<div class="more" hx-get="([^"]*)"`)
+	}
+	equal(t, got, want)
+	equal(t, pages, 3)
+}
+
+func TestResetAppearsAfterAnyChangeAndReturnsToTheDefaultPage(t *testing.T) {
+	s := mySite(t)
+	const reset = `id="reset" href="/" hx-get="/">Reset</a>`
+	lacks(t, s.get(t, "/"), ">Reset</a>", ">Clear</a>")
+	for _, changed := range []string{"/?q=zag", "/?type=Emoticon", "/?max=500", "/?steam=0", "/?new=1", "/?feat=0",
+		"/?show=all", "/?sort=title", "/?dir=asc", "/?gsort=new", "/?gdir=desc", "/?games=all"} {
+		if body := s.get(t, changed); !strings.Contains(body, reset) {
+			t.Errorf("%s: no Reset back to the default page", changed)
+		}
+	}
+	has(t, s.get(t, "/?q=nothing+matches+this"), `id="reset2" href="/"`) // in the empty state too
 }

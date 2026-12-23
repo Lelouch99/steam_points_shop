@@ -88,6 +88,7 @@ aside select{width:100%}
 .loading .play::before{content:"\2026"}
 .out{display:flex;right:6px;top:6px;align-items:center;color:var(--accent);font-size:16px}
 .card:hover .out::before,.card:focus-within .out::before{content:"Open in Steam\00a0";font-size:12px}
+.new{left:6px;top:6px;height:20px;min-width:0;padding:0 7px;font-size:11px;font-weight:700;color:var(--accent)}
 .strip{display:flex;gap:4px}
 .strip img{flex:0 1 34px;min-width:0;height:34px;object-fit:cover;border-radius:5px;background:#0f1722}
 .t,.g{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}

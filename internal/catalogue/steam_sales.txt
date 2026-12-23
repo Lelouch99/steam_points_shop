@@ -1,0 +1,16 @@
+# Steam Sales: the four seasonal sales, as a growing history. Never remove a line.
+# Hand-kept. One sale per line: app id, start date, end date, name.
+# Sales start and end at 10am Pacific. Use - for an app id Steam has not issued yet.
+# An Item is New when Steam added it after the latest end date here that has passed,
+# so a missing line only makes New run long.
+#
+# When a new sale's app id goes into steam_apps.txt, add or complete its line here.
+# Dates: Valve's twice-yearly "Steam events scheduled" posts in the Steamworks group
+# (steamcommunity.com/groups/steamworks/announcements) and, for what is coming,
+# partner.steamgames.com/doc/marketing/upcoming_events
+4374420 2026-03-19 2026-03-26 Spring Sale 2026
+4761370 2026-06-25 2026-07-09 Summer Sale 2026
+5308810 2026-10-01 2026-10-08 Autumn Sale 2026
+5612210 2026-12-17 2027-01-04 Winter Sale 2026
+- 2027-03-18 2027-03-25 Spring Sale 2027
+- 2027-06-24 2027-07-08 Summer Sale 2027

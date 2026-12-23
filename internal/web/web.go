@@ -37,6 +37,8 @@ type Server struct {
 
 	SignIn  *steamuser.SignIn // the public version, where it is the Identity too; nil in the private one
 	Contact string            // how to reach the operator, for the public version's privacy page
+
+	Now func() time.Time // the clock; nil means time.Now
 }
 
 //go:embed static page.html public.html
@@ -109,9 +111,11 @@ type view struct {
 	Max      int
 	Free     bool   // only Items that cost nothing
 	Steam    bool   // Steam-Issued Items are included; on unless switched off
+	New      bool   // only New Items
+	Feat     bool   // the latest Featured Event leads the games; on unless switched off
 	Sort     string // Items by: cost, title, new (when Steam added them)
 	Desc     bool
-	GSort    string // game sections by: name, count
+	GSort    string // game sections by: name, count, new (each game's newest Item)
 	GDesc    bool
 	Show     string // game, all
 	AllGames bool   // "Owned games" is off
@@ -128,12 +132,21 @@ func desc(q url.Values, key string, usual bool) bool {
 	return usual
 }
 
+// on reads a switch that is on unless switched off. An unticked checkbox sends
+// nothing, so the form says it was the form with "f".
+func on(q url.Values, key string) bool {
+	return q.Get(key) != "0" && (!q.Has("f") || q.Has(key))
+}
+
+// gamesHighFirst says whether the game order usually reads highest first: Item count and date do, names do not.
+func (v view) gamesHighFirst() bool { return v.GSort != "name" }
+
 // parse reads a view from an address, falling back to the default for any unusable value.
 func parse(q url.Values) view {
 	v := view{Q: strings.TrimSpace(q.Get("q")), Sort: "cost", GSort: "name", Show: "game"}
-	// An unticked checkbox sends nothing, so the form says it was the form with "f".
-	v.Steam = q.Get("steam") != "0" && (!q.Has("f") || q.Has("steam"))
+	v.Steam, v.Feat = on(q, "steam"), on(q, "feat")
 	v.Free = q.Get("max") == "free"
+	v.New = q.Get("new") == "1"
 	if r := []rune(v.Q); len(r) > 100 {
 		v.Q = string(r[:100])
 	}
@@ -149,11 +162,11 @@ func parse(q url.Values) view {
 	if s := q.Get("sort"); s == "title" || s == "new" {
 		v.Sort = s
 	}
-	if q.Get("gsort") == "count" {
-		v.GSort = "count"
+	if s := q.Get("gsort"); s == "count" || s == "new" {
+		v.GSort = s
 	}
 	// cost, date and Item count usually read highest first, names A to Z
-	v.Desc, v.GDesc = desc(q, "dir", v.Sort != "title"), desc(q, "gdir", v.GSort == "count")
+	v.Desc, v.GDesc = desc(q, "dir", v.Sort != "title"), desc(q, "gdir", v.gamesHighFirst())
 	if q.Get("show") == "all" {
 		v.Show = "all"
 	}
@@ -178,6 +191,12 @@ func (v view) URL(extra ...string) string {
 	if !v.Steam {
 		q.Set("steam", "0")
 	}
+	if v.New {
+		q.Set("new", "1")
+	}
+	if !v.Feat {
+		q.Set("feat", "0")
+	}
 	dir := map[bool]string{false: "asc", true: "desc"}
 	if v.Sort != "cost" {
 		q.Set("sort", v.Sort)
@@ -188,7 +207,7 @@ func (v view) URL(extra ...string) string {
 	if v.GSort != "name" {
 		q.Set("gsort", v.GSort)
 	}
-	if v.GDesc != (v.GSort == "count") {
+	if v.GDesc != v.gamesHighFirst() {
 		q.Set("gdir", dir[v.GDesc])
 	}
 	if v.Show != "game" {
@@ -214,6 +233,9 @@ func (v view) filters() int {
 	if !v.Steam { // hiding Steam-Issued Items narrows the results
 		n++
 	}
+	if v.New {
+		n++
+	}
 	return n
 }
 
@@ -229,9 +251,9 @@ type pageData struct {
 	Sorters    []sorter
 	Count      string // how many Items match, for the phone sheet's button
 	NFilters   int
-	Filtered   bool
-	ClearURL   string
+	Changed    bool // anything differs from the default page, so "Reset" is offered
 	Status     string
+	NewHint    string // what New means just now; empty before any Steam Sale has ended
 
 	NoCatalogue bool
 	Total       int
@@ -296,6 +318,7 @@ type card struct {
 	Cost      string
 	Label     string // the whole card, for a screen reader
 	Ends      string
+	New       bool // a New Item
 	Wide, Emo bool
 	LeadTitle string // the piece pictured: the Item, or the member matching the Item Type filter
 	Still     string
@@ -311,11 +334,9 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	ctx, params := r.Context(), r.URL.Query()
 	v := parse(params)
 	hx := r.Header.Get("HX-Request") == "true"
-	clear, withSteam := v, v
-	clear.Q, clear.Types, clear.Max, clear.Free, clear.Steam = "", nil, 0, false, true
+	withSteam := v
 	withSteam.Steam = true
-	p := pageData{V: v, Public: s.SignIn != nil, NFilters: v.filters(), ClearURL: clear.URL(), AllGamesURL: v.URL("games", "all"), SteamURL: withSteam.URL()}
-	p.Filtered = v.Q != "" || p.NFilters > 0
+	p := pageData{V: v, Public: s.SignIn != nil, NFilters: v.filters(), Changed: v.URL() != "/", AllGamesURL: v.URL("games", "all"), SteamURL: withSteam.URL()}
 	p.ByGame = v.Show == "game"
 
 	var games steamuser.Games
@@ -337,6 +358,14 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.OwnedOn = p.CanOwn && !v.AllGames
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	var newSince int64 // Items Steam added after the last Steam Sale ended are New
+	if sale, ok := catalogue.LastSteamSale(now()); ok {
+		newSince, p.NewHint = sale.End.Unix(), "Added since the "+sale.Name+" ended"
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -364,7 +393,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	folded := params.Has("fold")
 	d := map[bool]string{true: "d"}
 	q := catalogue.Query{Text: v.Q, Types: v.Types, MaxCost: v.Max, Free: v.Free, Steam: v.Steam,
-		Sort: v.Sort + d[v.Desc], Games: v.GSort + d[v.GDesc],
+		Sort: v.Sort + d[v.Desc], Games: v.GSort + d[v.GDesc], NewOnly: v.New, NewSince: newSince, Feature: v.Feat,
 		OwnedOnly: p.OwnedOn, Owned: games.IDs, OwnedKey: games.Key(), ByGame: p.ByGame, Offset: offset}
 	if p.ByGame {
 		q.App = app
@@ -462,8 +491,8 @@ func (p *pageData) types(v view, counts map[string]int) {
 	if v.Show == "game" { // two controls, so each says what it orders
 		items.Label = "Items"
 		games := sorter{Name: "gsort", Label: "Games", Aria: "Sort games by", DirName: "gdir", Desc: v.GDesc, FlipURL: v.URL("gdir", dir[!v.GDesc]),
-			Options: []option{{"name", "Name", v.GSort == "name"}, {"count", "Items", v.GSort == "count"}}}
-		if v.GDesc != (v.GSort == "count") {
+			Options: []option{{"name", "Name", v.GSort == "name"}, {"count", "Items", v.GSort == "count"}, {"new", "Date", v.GSort == "new"}}}
+		if v.GDesc != v.gamesHighFirst() {
 			games.Dir = dir[v.GDesc]
 		}
 		p.Sorters = append(p.Sorters, games)
@@ -479,7 +508,7 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 
 func newCard(it catalogue.Item, v view, showGame bool) card {
 	it.Title = cmp.Or(it.Title, "Unnamed "+it.Type) // Steam has no name for some Items
-	c := card{ID: it.DefID, Title: it.Title, Type: it.Type, Cost: commas(it.Cost) + " pts"}
+	c := card{ID: it.DefID, Title: it.Title, Type: it.Type, Cost: commas(it.Cost) + " pts", New: it.New}
 	if it.Cost == 0 {
 		c.Cost = "Free"
 	}
@@ -512,6 +541,9 @@ func newCard(it catalogue.Item, v view, showGame bool) card {
 		c.Anim = asset(lead, lead.ImageSmall) // Steam keeps the animated file in the small slot
 	}
 	c.Label = it.Title + ", " + it.Game + ", " + it.Type
+	if c.New {
+		c.Label += ", new"
+	}
 	if c.Inside != "" {
 		c.Label += ", includes " + c.Inside
 	}

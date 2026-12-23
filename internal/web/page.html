@@ -41,8 +41,10 @@ The search box is left out of "change": typing has already searched, and the box
 </div></fieldset>
 <div class="grp"><div class="cells">
 <label class="cell"><span>Steam Items<span class="foot">Sales and events</span></span><input class="tg" id="tg-steam" type="checkbox" role="switch" name="steam" value="1"{{if .V.Steam}} checked{{end}}></label>
+<label class="cell" title="Show the latest Steam event first"><span>Featured</span><input class="tg" id="tg-feat" type="checkbox" role="switch" name="feat" value="1"{{if .V.Feat}} checked{{end}}></label>
+<label class="cell"{{if .NewHint}} title="{{.NewHint}}"{{end}}><span>New</span><input class="tg" id="tg-new" type="checkbox" role="switch" name="new" value="1"{{if .V.New}} checked{{end}}></label>
 </div></div>
-{{if .Filtered}}<a class="textbtn" id="clear" href="{{.ClearURL}}" hx-get="{{.ClearURL}}">Clear</a>{{end}}
+{{if .Changed}}<a class="textbtn" id="reset" href="/" hx-get="/">Reset</a>{{end}}
 {{if .HasProfile}}<button class="textbtn" id="refresh-games" form="rg">Refresh games</button>{{if .Public}}
 <button class="textbtn" id="sign-out" form="so">Sign out</button>{{end}}{{end}}
 <noscript><button class="btn">Apply</button></noscript>
@@ -56,7 +58,7 @@ The search box is left out of "change": typing has already searched, and the box
 {{if .InOther}}<p class="dim">{{.InOther}}</p><a class="btn" id="allgames" href="{{.AllGamesURL}}" hx-get="{{.AllGamesURL}}">All games</a>{{end}}
 {{if .SteamIssued}}<p class="dim">{{.SteamIssued}}</p><a class="btn" id="showsteam" href="{{.SteamURL}}" hx-get="{{.SteamURL}}">Steam Items</a>{{end}}
 {{if not (or .InOther .SteamIssued)}}<p class="dim">{{if .NFilters}}Try fewer filters or a shorter search.{{else}}Check the spelling, or try fewer words.{{end}}</p>{{end}}
-{{if .Filtered}}<a class="textbtn" id="clear2" href="{{.ClearURL}}" hx-get="{{.ClearURL}}">Clear</a>{{end}}</div>
+{{if .Changed}}<a class="textbtn" id="reset2" href="/" hx-get="/">Reset</a>{{end}}</div>
 {{else if .ByGame}}{{template "more" .}}
 {{else}}<div class="grid">{{template "more" .}}</div>{{end}}
 </main>
@@ -83,7 +85,7 @@ The search box is left out of "change": typing has already searched, and the box
 
 {{define "card"}}<article class="card{{if .Wide}} wide{{end}}">
 <div class="thumb{{if .Emo}} emo{{end}}"><img class="m" loading="lazy" src="{{.Still}}"{{if .Anim}} data-still="{{.Still}}" data-anim="{{.Anim}}"{{end}}{{if .Webm}} data-webm="{{.Webm}}"{{end}} alt="{{.LeadTitle}}">
-{{if or .Webm .Anim}}<button type="button" class="pill play" id="p{{.ID}}" data-play aria-pressed="false" aria-label="Play animation: {{.LeadTitle}}"></button>{{end}}<span class="pill out" aria-hidden="true">&#8599;</span></div>
+{{if or .Webm .Anim}}<button type="button" class="pill play" id="p{{.ID}}" data-play aria-pressed="false" aria-label="Play animation: {{.LeadTitle}}"></button>{{end}}<span class="pill out" aria-hidden="true">&#8599;</span>{{if .New}}<span class="pill new">New</span>{{end}}</div>
 {{if .Strip}}<div class="strip" role="img" aria-label="Includes {{.Inside}}">{{range .Strip}}<img loading="lazy" src="{{.Src}}" alt="" title="{{.Title}}" width="34" height="34">{{end}}</div>{{end}}
 <a class="t" id="a{{.ID}}" href="https://store.steampowered.com/points/shop/reward/{{.ID}}" target="_blank" rel="noopener" aria-label="{{.Label}}">{{.Title}}</a>
 {{if .Game}}<span class="g dim small">{{.Game}}</span>{{end}}{{if .Ends}}<span class="dim small">Ends {{.Ends}}</span>{{end}}

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -29,16 +31,20 @@ type Query struct {
 	Free    bool     // only Items that cost nothing; MaxCost is then ignored
 	Steam   bool     // include Steam-Issued Items
 	Sort    string   // "costd" (default), "cost", "title", "titled", "new" or "newd"
-	Games   string   // ByGame: order of the sections: "name" (default), "named", "count" or "countd"
+	Games   string   // ByGame: order of the sections: "name" (default), "count" or "new", each with a "d" for descending
+
+	NewOnly  bool  // only New Items
+	NewSince int64 // unix time the last Steam Sale ended; Items added after it are New. Zero: none are
 
 	OwnedOnly bool    // limit Game-Linked Items to Owned
 	Owned     []int64 // Owned Game ids
 	OwnedKey  string  // changes whenever Owned changes; lets the Store keep per-Item-Type counts
 
-	ByGame bool  // sections per game, instead of one flat list
-	RowLen int   // ByGame: Items per section; zero means all of them
-	App    int64 // only this game
-	Offset int   // sections (ByGame) or Items to skip
+	ByGame  bool  // sections per game, instead of one flat list
+	Feature bool  // ByGame, in the default order and without search text: lead with the latest Featured Event
+	RowLen  int   // ByGame: Items per section; zero means all of them
+	App     int64 // only this game
+	Offset  int   // sections (ByGame) or Items to skip
 }
 
 type Item struct {
@@ -52,6 +58,8 @@ type Item struct {
 	Webm         string
 	Ends         int64 // unix time the Item stops being available; zero means never
 	Steam        bool
+	Created      int64  // unix time Steam added the Item
+	New          bool   // a New Item, by the Query's NewSince
 	Members      []Item // what a Game Profile contains
 }
 
@@ -80,8 +88,9 @@ type Store struct {
 	Updated time.Time
 	Items   int // every stored Item, Bundle-Only ones included
 
-	db   *sql.DB
-	path string
+	db       *sql.DB
+	path     string
+	featured int64 // the latest Featured Event's app; zero if the catalogue has none
 
 	mu     sync.Mutex
 	counts map[string]map[string]int
@@ -101,6 +110,14 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("catalogue file %s is unusable: %w", filepath.Base(path), err)
 	}
 	s.Updated = time.Unix(updated, 0)
+	// A Featured Event is one of Steam's apps with a Game Profile. The latest is the one that arrived
+	// last, by its first Item: an old event that gains an Item later does not come back.
+	err = db.QueryRow(`SELECT appid FROM items WHERE steam=1 GROUP BY appid HAVING SUM(type='Game Profile')>0
+		ORDER BY MIN(created) DESC, appid DESC LIMIT 1`).Scan(&s.featured)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		db.Close()
+		return nil, fmt.Errorf("catalogue file %s is unusable: %w", filepath.Base(path), err)
+	}
 	return s, nil
 }
 
@@ -120,12 +137,12 @@ func openDB(path, mode string) (*sql.DB, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const itemCols = `defid, appid, game, type, cost, title, animated, image, image_small, webm, ends, steam`
+const itemCols = `defid, appid, game, type, cost, title, animated, image, image_small, webm, ends, steam, created`
 
 // fields are the scan targets for itemCols, in the same order.
 func (it *Item) fields() []any {
 	return []any{&it.DefID, &it.AppID, &it.Game, &it.Type, &it.Cost, &it.Title, &it.Animated,
-		&it.Image, &it.ImageSmall, &it.Webm, &it.Ends, &it.Steam}
+		&it.Image, &it.ImageSmall, &it.Webm, &it.Ends, &it.Steam, &it.Created}
 }
 
 var orders = map[string]string{
@@ -149,6 +166,8 @@ var gameOrders = map[string]string{
 	"named":  gameName + ` DESC, appid`,
 	"count":  `COUNT(*), ` + byName,
 	"countd": `COUNT(*) DESC, ` + byName,
+	"new":    `MAX(created), ` + byName, // by each game's newest matching Item
+	"newd":   `MAX(created) DESC, ` + byName,
 }
 
 type scope int
@@ -196,7 +215,18 @@ func (q Query) where(sc scope, withTypes bool) (string, []any) {
 	if q.App != 0 {
 		conds, args = append(conds, "appid=?"), append(args, q.App)
 	}
+	if q.NewOnly {
+		conds, args = append(conds, "created>?"), append(args, q.newSince())
+	}
 	return strings.Join(conds, " AND "), args
+}
+
+// newSince is NewSince as a query value: before any Steam Sale has ended, later than any Item.
+func (q Query) newSince() int64 {
+	if q.NewSince == 0 {
+		return math.MaxInt64
+	}
+	return q.NewSince
 }
 
 // match turns the user's text into a full-text query: every word must match, as a
@@ -245,7 +275,24 @@ func (s *Store) Search(ctx context.Context, q Query) (Result, error) {
 			text := strings.TrimSpace(q.Text)
 			sectionArgs = append(sectionArgs, text, text, "{game} : ("+m+")")
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT appid, game, COUNT(*) FROM items WHERE `+where+
+		// The Featured Event leads the first page and is left out of its usual place on every page.
+		feature := q.Feature && s.featured != 0 && q.App == 0 && strings.TrimSpace(q.Text) == "" && games == byName
+		others := where
+		if feature {
+			others += " AND appid<>" + strconv.FormatInt(s.featured, 10)
+			if q.Offset == 0 {
+				var sec Section
+				err := s.db.QueryRowContext(ctx, `SELECT appid, game, COUNT(*) FROM items WHERE `+where+` AND appid=? GROUP BY appid`,
+					append(slices.Clone(args), s.featured)...).Scan(&sec.AppID, &sec.Game, &sec.Total)
+				if err == nil {
+					res.Sections = append(res.Sections, sec)
+				} else if !errors.Is(err, sql.ErrNoRows) { // no rows: none of its Items match the filters
+					return res, err
+				}
+			}
+		}
+		lead := len(res.Sections)
+		rows, err := s.db.QueryContext(ctx, `SELECT appid, game, COUNT(*) FROM items WHERE `+others+
 			` GROUP BY appid ORDER BY `+sections+` LIMIT ? OFFSET ?`, append(sectionArgs, SectionPage+1, q.Offset)...)
 		if err != nil {
 			return res, err
@@ -261,8 +308,8 @@ func (s *Store) Search(ctx context.Context, q Query) (Result, error) {
 		if err := cmp.Or(rows.Err(), rows.Close()); err != nil {
 			return res, err
 		}
-		if res.More = len(res.Sections) > SectionPage; res.More {
-			res.Sections = res.Sections[:SectionPage]
+		if res.More = len(res.Sections) > lead+SectionPage; res.More {
+			res.Sections = res.Sections[:lead+SectionPage]
 		}
 		limit := -1 // SQLite: no limit
 		if q.RowLen > 0 {
@@ -285,6 +332,15 @@ func (s *Store) Search(ctx context.Context, q Query) (Result, error) {
 		if res.More = len(res.Items) > ItemPage; res.More {
 			res.Items = res.Items[:ItemPage]
 		}
+	}
+	mark := func(items []Item) {
+		for i := range items {
+			items[i].New = items[i].Created > q.newSince()
+		}
+	}
+	mark(res.Items)
+	for _, sec := range res.Sections {
+		mark(sec.Items)
 	}
 	if err := s.addMembers(ctx, &res); err != nil {
 		return res, err
@@ -371,6 +427,9 @@ func (s *Store) typeCounts(ctx context.Context, q Query) (map[string]int, error)
 	key := ""
 	if match(q.Text) == "" {
 		key = fmt.Sprint(q.OwnedOnly, "|", q.MaxCost, "|", q.Free, "|", q.Steam)
+		if q.NewOnly {
+			key += fmt.Sprint("|new", q.NewSince)
+		}
 		if q.OwnedOnly {
 			key += "|" + q.OwnedKey
 		}

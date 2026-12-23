@@ -92,7 +92,7 @@
   document.addEventListener('htmx:afterSettle', () => { const aside = document.querySelector('aside'); if (aside) aside.scrollTop = sideScroll; markSheet(); tidy(); });
   // these links vanish with the results they change, so keyboard focus moves to the new results, or to the sheet that covers them
   document.addEventListener('htmx:afterSettle', e => {
-    if (document.activeElement === document.body && e.detail.requestConfig.elt.matches('#clear, #clear2, #allgames, #showsteam'))
+    if (document.activeElement === document.body && e.detail.requestConfig.elt.matches('#reset, #reset2, #allgames, #showsteam'))
       document.querySelector(sheetOpen() ? 'aside' : '#results').focus({ preventScroll: true });
     // an order arrow is replaced by its opposite: keep the keyboard on it
     if (e.detail.requestConfig.elt.matches('.dirbtn')) document.getElementById(e.detail.requestConfig.elt.id)?.focus({ preventScroll: true });
@@ -109,7 +109,7 @@
         scrollTo(0, 0); // where a filter change that works also goes
       }
     });
-  // the search box sits outside the part htmx swaps, so follow links that change the search, such as "Clear filters"
+  // the search box sits outside the part htmx swaps, so follow links that change the search, such as "Reset"
   document.addEventListener('htmx:pushedIntoHistory', () => {
     const q = document.getElementById('q');
     if (document.activeElement !== q) q.value = new URLSearchParams(location.search).get('q') || '';

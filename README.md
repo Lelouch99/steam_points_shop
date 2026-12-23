@@ -14,6 +14,10 @@ sponsored by Valve or Steam.
 - Show only items from games you own.
 - Narrow down by kind of item, or by how many points it costs (including free ones).
 - Search by item or game name, and sort by cost, name or newest.
+- See what is new: items added since the last big Steam sale (Spring, Summer,
+  Autumn or Winter) ended carry a
+  "New" tag, and one switch shows only those.
+- Find Steam's latest sale or event items first, at the top of the front page.
 - Preview animated items before you decide.
 - Tap any item to open it on Steam.
 

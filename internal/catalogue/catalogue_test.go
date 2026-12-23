@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -401,5 +402,141 @@ func TestRunReplacesACatalogueBuiltBeforeGamesHadNames(t *testing.T) {
 	}
 	if got := search(t, r.Store(), catalogue.Query{App: 730}).Items[0].Game; got != "Counter-Strike 2" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// def is one recorded definition: a Background unless class says otherwise.
+func def(app, id int64, class, cost int, created int64) string {
+	return fmt.Sprintf(`{"appid":%d,"defid":%d,"type":1,"community_item_class":%d,"point_cost":"%d","timestamp_created":%d,"community_item_data":{"item_title":"Item %d"}}`,
+		app, id, class, cost, created, id)
+}
+
+// built is a catalogue of exactly these definitions, in games with these names.
+func built(t *testing.T, names map[int64]string, defs ...string) *catalogue.Store {
+	t.Helper()
+	page := &fstest.MapFile{Data: []byte(fmt.Sprintf(`{"response":{"total_count":%d,"definitions":[%s]}}`, len(defs), strings.Join(defs, ",")))}
+	fake := steamtest.New(t)
+	fake.Pages = fstest.MapFS{"all-start.json": page, "direct-start.json": page}
+	im := importer(fake)
+	im.Key = ""
+	im.FallbackNames = func() map[int64]string { return names }
+	return imported(t, im)
+}
+
+func games(res catalogue.Result) (out []string) {
+	for _, sec := range res.Sections {
+		out = append(out, sec.Game)
+	}
+	return
+}
+
+func TestGamesSortByTheirNewestMatchingItem(t *testing.T) {
+	s := built(t, map[int64]string{1: "Alpha", 2: "Bravo", 3: "Charlie"},
+		def(1, 10, 3, 500, 100), def(1, 11, 3, 2000, 900), def(2, 20, 3, 500, 500), def(3, 30, 3, 500, 300))
+	for _, c := range []struct {
+		q    catalogue.Query
+		want []string
+	}{
+		{catalogue.Query{Games: "newd"}, []string{"Alpha", "Bravo", "Charlie"}},
+		{catalogue.Query{Games: "new"}, []string{"Charlie", "Bravo", "Alpha"}},
+		{catalogue.Query{Games: "newd", MaxCost: 500}, []string{"Bravo", "Charlie", "Alpha"}}, // Alpha's newest Item costs too much
+	} {
+		c.q.ByGame = true
+		if got := games(search(t, s, c.q)); !slices.Equal(got, c.want) {
+			t.Errorf("%+v: got %v, want %v", c.q, got, c.want)
+		}
+	}
+}
+
+func TestNewItemsAreThoseAddedAfterTheLastSteamSaleEnded(t *testing.T) {
+	s := built(t, map[int64]string{1: "Alpha", 2: "Bravo"},
+		def(1, 10, 3, 500, 100), def(1, 11, 3, 500, 900), def(2, 20, 3, 500, 500), def(2, 21, 4, 500, 501))
+	isNew := map[int64]bool{}
+	for _, it := range search(t, s, catalogue.Query{NewSince: 500}).Items {
+		isNew[it.DefID] = it.New
+	}
+	if want := map[int64]bool{10: false, 11: true, 20: false, 21: true}; !maps.Equal(isNew, want) { // 20 was added at the very moment the sale ended
+		t.Errorf("New Items %v, want %v", isNew, want)
+	}
+
+	only := search(t, s, catalogue.Query{NewOnly: true, NewSince: 500, Sort: "new"})
+	if got := titles(only.Items); !slices.Equal(got, []string{"Item 21", "Item 11"}) || only.TotalItems != 2 {
+		t.Errorf("New only: %v, %d in total", got, only.TotalItems)
+	}
+	if only.TypeCounts["Background"] != 1 || only.TypeCounts["Emoticon"] != 1 {
+		t.Errorf("New only: Item Type counts %v", only.TypeCounts)
+	}
+	byGame := search(t, s, catalogue.Query{NewOnly: true, NewSince: 500, ByGame: true})
+	if got := games(byGame); !slices.Equal(got, []string{"Alpha", "Bravo"}) || byGame.Sections[0].Total != 1 || !byGame.Sections[0].Items[0].New {
+		t.Errorf("New only, by game: %+v", byGame.Sections)
+	}
+
+	// the Item Type counts follow NewSince when a later Steam Sale ends, and the switch when it is off
+	if moved := search(t, s, catalogue.Query{NewOnly: true, NewSince: 600}); moved.TotalItems != 1 || moved.TypeCounts["Emoticon"] != 0 {
+		t.Errorf("after a later Steam Sale ended: %d Items, counts %v", moved.TotalItems, moved.TypeCounts)
+	}
+	if all := search(t, s, catalogue.Query{NewSince: 500}); all.TypeCounts["Background"] != 3 {
+		t.Errorf("with New off: counts %v", all.TypeCounts)
+	}
+	// before any Steam Sale has ended, nothing is New
+	if none := search(t, s, catalogue.Query{NewOnly: true}); none.TotalItems != 0 {
+		t.Errorf("no Steam Sale has ended: %d New Items", none.TotalItems)
+	}
+}
+
+// Steam's own apps, from steam_apps.txt, as three events: an old one with a Game Profile and
+// a late extra Item, a newer one with a Game Profile, and the newest of all, which has none.
+func events(t *testing.T) *catalogue.Store {
+	const scream, winter, oldSale = 4061350, 5612210, 1195690
+	names := map[int64]string{scream: "Steam Scream 2025", winter: "Steam Winter Sale 2026", oldSale: "Winter Sale Event 2019", 1: "Alpha", 2: "Zulu"}
+	defs := []string{
+		def(scream, 10, 8, 5000, 100), def(scream, 11, 3, 500, 900),
+		def(winter, 20, 8, 5000, 500), def(winter, 21, 3, 500, 500), def(winter, 22, 4, 100, 500),
+		def(oldSale, 30, 3, 500, 800),
+		def(1, 40, 3, 500, 100), def(2, 41, 3, 500, 100),
+	}
+	for id := int64(100); id < 100+catalogue.SectionPage; id++ { // enough games for a second page
+		names[id] = fmt.Sprintf("Game %03d", id)
+		defs = append(defs, def(id, id, 3, 500, 100))
+	}
+	return built(t, names, defs...)
+}
+
+func TestTheLatestFeaturedEventLeadsTheGames(t *testing.T) {
+	s := events(t)
+	q := catalogue.Query{ByGame: true, Steam: true, Feature: true}
+	var got []string
+	for more := true; more; {
+		q.Offset = max(len(got)-1, 0) // the Featured Event is extra to the first page
+		res := search(t, s, q)
+		got = append(got, games(res)...)
+		more = res.More
+	}
+	want := []string{"Steam Winter Sale 2026", "Alpha"} // not Steam Scream, whose late Item is newer; not the 2019 sale, which has no Game Profile
+	for id := 100; id < 100+catalogue.SectionPage; id++ {
+		want = append(want, fmt.Sprintf("Game %03d", id))
+	}
+	want = append(want, "Steam Scream 2025", "Winter Sale Event 2019", "Zulu")
+	if !slices.Equal(got, want) {
+		t.Errorf("all pages:\n got %q\nwant %q", got, want)
+	}
+
+	first := func(q catalogue.Query) string { return games(search(t, s, q))[0] }
+	for why, q := range map[string]catalogue.Query{
+		"not asked for":      {ByGame: true, Steam: true},
+		"search text":        {ByGame: true, Steam: true, Feature: true, Text: "item"},
+		"Steam Items off":    {ByGame: true, Feature: true},
+		"another game order": {ByGame: true, Steam: true, Feature: true, Games: "named"},
+		"no Item matches":    {ByGame: true, Steam: true, Feature: true, Free: true},
+	} {
+		if res := search(t, s, q); len(res.Sections) > 0 && res.Sections[0].Game == "Steam Winter Sale 2026" {
+			t.Errorf("%s: the Featured Event should not lead", why)
+		}
+	}
+	// it obeys the filters like any section
+	res := search(t, s, catalogue.Query{ByGame: true, Steam: true, Feature: true, Types: []string{"Emoticon"}, RowLen: 12})
+	if first(catalogue.Query{ByGame: true, Steam: true, Feature: true, Types: []string{"Emoticon"}}) != "Steam Winter Sale 2026" ||
+		res.Sections[0].Total != 1 || titles(res.Sections[0].Items)[0] != "Item 22" {
+		t.Errorf("under an Item Type filter: %+v", res.Sections)
 	}
 }
