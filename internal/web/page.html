@@ -1,0 +1,91 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+{{if .NoCatalogue}}<meta http-equiv="refresh" content="30">
+{{end}}<title>Steam Points Shop Browser</title>
+<link rel="preconnect" href="https://shared.fastly.steamstatic.com">
+<link rel="icon" href="/static/logo.svg">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx-2.0.11.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#results">Skip to results</a>
+<p id="live" class="sr" role="status">{{.Status}}</p>
+<form id="rg" method="post" action="/refresh-games"></form>
+{{if .Public}}<form id="so" method="post" action="/auth/logout"></form>
+{{end}}{{/* Every filter is a plain form control, so the page works without scripts; htmx only saves the full reload.
+The search box is left out of "change": typing has already searched, and the box sends "change" again when the next click takes its focus. */}}
+<form id="f" action="/" method="get" hx-get="/" hx-target="#wrap" hx-select="#wrap" hx-select-oob="#live:innerHTML" hx-swap="outerHTML show:window:top" hx-push-url="true" hx-sync="this:replace" hx-indicator="#results" hx-trigger="change target::not(#q), submit, input delay:300ms from:#q">
+<input type="hidden" name="f" value="1">
+<header class="top">
+<h1 class="brand"><a href="/"><img src="/static/logo.svg" alt="" width="24" height="24">Steam Points Shop Browser</a></h1>
+<input id="q" name="q" class="search" type="search" placeholder="Search" aria-label="Search by game or item name" value="{{.V.Q}}" autocomplete="off" maxlength="100">
+</header>
+<div class="wrap" id="wrap">
+<aside aria-label="Filters" tabindex="-1">
+<div class="grp"><div class="cells">
+<label class="cell{{if not .CanOwn}} off{{end}}"><span>Owned games{{if .Note}}<span class="foot">{{.Note}}</span>{{end}}</span><input class="tg" id="tg-owned" type="checkbox" role="switch" name="owned" value="1"{{if .OwnedOn}} checked{{end}}{{if not .CanOwn}} disabled{{end}}></label>
+</div>{{if and (not .CanOwn) (not .V.AllGames)}}<input type="hidden" name="owned" value="1">{{end}}{{if and .Public (not .HasProfile)}}
+<a class="signin" href="/auth/login"><img src="https://community.akamai.steamstatic.com/public/images/signinthroughsteam/sits_01.png" alt="Sign in through Steam" width="180" height="35"></a>{{end}}</div>
+<fieldset class="grp"><legend>Type</legend><div class="cells">
+{{range .Types}}<label class="cell{{if not .Count}} none{{end}}"><span>{{.Name}}</span><span class="dim small">{{.Shown}}</span><input id="ty-{{.ID}}" type="checkbox" name="type" value="{{.Name}}"{{if .Checked}} checked{{end}}></label>
+{{end}}</div></fieldset>
+<div class="grp"><label class="legend" for="sel-max">Cost</label><select id="sel-max" name="max" aria-label="Cost">{{range .MaxCosts}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+<fieldset class="grp"><legend>View</legend><div class="seg">
+<label><input id="show-game" type="radio" name="show" value="game"{{if .ByGame}} checked{{end}}><span>Games</span></label>
+<label><input id="show-all" type="radio" name="show" value="all"{{if not .ByGame}} checked{{end}}><span>Items</span></label>
+</div></fieldset>
+<div class="grp"><div class="cells">
+<label class="cell"><span>Steam Items<span class="foot">Sales and events</span></span><input class="tg" id="tg-steam" type="checkbox" role="switch" name="steam" value="1"{{if .V.Steam}} checked{{end}}></label>
+</div></div>
+{{if .Filtered}}<a class="textbtn" id="clear" href="{{.ClearURL}}" hx-get="{{.ClearURL}}">Clear</a>{{end}}
+{{if .HasProfile}}<button class="textbtn" id="refresh-games" form="rg">Refresh games</button>{{if .Public}}
+<button class="textbtn" id="sign-out" form="so">Sign out</button>{{end}}{{end}}
+<noscript><button class="btn">Apply</button></noscript>
+<button type="button" class="btn done" id="done" data-sheet>{{if .NoCatalogue}}Done{{else}}Show {{.Count}}{{end}}</button>
+</aside>
+<main id="results" tabindex="-1"{{if .ByGame}} class="games"{{end}}>
+<div class="bar"><p class="dim small">{{.Status}}</p><span class="tools"><button type="button" class="fbtn" id="fbtn" data-sheet aria-expanded="false">Filters{{if .NFilters}} ({{.NFilters}}){{end}}</button>
+{{range .Sorters}}{{template "sorter" .}}{{end}}</span></div>
+{{if .NoCatalogue}}<div class="empty"><h2>Loading catalogue</h2><p class="dim">The first copy from Steam takes about ten minutes.</p></div>
+{{else if not .Total}}<div class="empty"><h2>No matches</h2>
+{{if .InOther}}<p class="dim">{{.InOther}}</p><a class="btn" id="allgames" href="{{.AllGamesURL}}" hx-get="{{.AllGamesURL}}">All games</a>{{end}}
+{{if .SteamIssued}}<p class="dim">{{.SteamIssued}}</p><a class="btn" id="showsteam" href="{{.SteamURL}}" hx-get="{{.SteamURL}}">Steam Items</a>{{end}}
+{{if not (or .InOther .SteamIssued)}}<p class="dim">{{if .NFilters}}Try fewer filters or a shorter search.{{else}}Check the spelling, or try fewer words.{{end}}</p>{{end}}
+{{if .Filtered}}<a class="textbtn" id="clear2" href="{{.ClearURL}}" hx-get="{{.ClearURL}}">Clear</a>{{end}}</div>
+{{else if .ByGame}}{{template "more" .}}
+{{else}}<div class="grid">{{template "more" .}}</div>{{end}}
+</main>
+</div>
+</form>
+<footer class="dim small">{{if .Updated}}Catalogue updated {{.Updated}}. {{end}}Steam Points Shop Browser is not affiliated with Valve. Steam and the Steam logo are trademarks and/or registered trademarks of Valve Corporation in the U.S. and/or other countries.{{if .Public}} <a href="/privacy">Privacy</a>{{end}}</footer>
+</body>
+</html>
+{{end}}
+
+{{/* One page of results, and the marker that fetches the next page when it scrolls into view. */}}
+{{define "more"}}{{template "sections" .}}{{range .Cards}}{{template "card" .}}{{end}}
+{{if .MoreURL}}<div class="more" hx-get="{{.MoreURL}}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML" hx-select="unset" hx-select-oob="unset" hx-sync="unset" hx-push-url="false" hx-indicator="this"><a class="textbtn" href="{{.MoreURL}}">More</a></div>{{end}}{{end}}
+
+{{/* What to sort by, and an arrow that shows the order and turns it round. */}}
+{{define "sorter"}}<span class="sorter">{{if .Label}}<label class="dim small" for="sel-{{.Name}}">{{.Label}}</label>{{end}}<select id="sel-{{.Name}}" name="{{.Name}}" aria-label="{{.Aria}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{if .Dir}}<input type="hidden" name="{{.DirName}}" value="{{.Dir}}">{{end}}<a class="dirbtn" id="dir-{{.Name}}" href="{{.FlipURL}}" hx-get="{{.FlipURL}}" aria-label="{{if .Desc}}Descending{{else}}Ascending{{end}}" title="{{if .Desc}}Descending{{else}}Ascending{{end}}">{{if .Desc}}&darr;{{else}}&uarr;{{end}}</a></span>{{end}}
+
+{{define "sections"}}{{range .Sections}}<section class="sec{{if .Span}} u{{.Span}}{{end}}" id="g{{.AppID}}" aria-label="{{.Game}}">
+<header><h2 title="{{.Game}}">{{.Game}}</h2>{{if .InLibrary}}<span class="own">Owned</span>{{end}}<span class="dim small">{{.Total}}</span>
+{{if or .Open (gt .N 1)}}<a class="textbtn toggle" id="open-{{.AppID}}" href="{{.ToggleURL}}" hx-get="{{.ToggleHX}}" hx-target="#g{{.AppID}}" hx-swap="outerHTML{{if .Open}} show:top{{end}}" hx-select="unset" hx-select-oob="unset" hx-sync="unset" hx-push-url="false" aria-expanded="{{.Open}}">{{if .Open}}Fewer{{else}}All {{.N}}{{end}} &rsaquo;</a>{{end}}</header>
+<div class="grid{{if not .Open}} row{{end}}" data-total="{{.N}}">{{range .Cards}}{{template "card" .}}{{end}}</div>
+</section>
+{{end}}{{end}}
+
+{{define "card"}}<article class="card{{if .Wide}} wide{{end}}">
+<div class="thumb{{if .Emo}} emo{{end}}"><img class="m" loading="lazy" src="{{.Still}}"{{if .Anim}} data-still="{{.Still}}" data-anim="{{.Anim}}"{{end}}{{if .Webm}} data-webm="{{.Webm}}"{{end}} alt="{{.LeadTitle}}">
+{{if or .Webm .Anim}}<button type="button" class="pill play" id="p{{.ID}}" data-play aria-pressed="false" aria-label="Play animation: {{.LeadTitle}}"></button>{{end}}<span class="pill out" aria-hidden="true">&#8599;</span></div>
+{{if .Strip}}<div class="strip" role="img" aria-label="Includes {{.Inside}}">{{range .Strip}}<img loading="lazy" src="{{.Src}}" alt="" title="{{.Title}}" width="34" height="34">{{end}}</div>{{end}}
+<a class="t" id="a{{.ID}}" href="https://store.steampowered.com/points/shop/reward/{{.ID}}" target="_blank" rel="noopener" aria-label="{{.Label}}">{{.Title}}</a>
+{{if .Game}}<span class="g dim small">{{.Game}}</span>{{end}}{{if .Ends}}<span class="dim small">Ends {{.Ends}}</span>{{end}}
+<span class="meta"><span class="dim small">{{.Type}}</span><span class="cost">{{.Cost}}</span></span></article>
+{{end}}

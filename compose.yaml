@@ -1,0 +1,15 @@
+services:
+  steam_points_shop:
+    build: .
+    restart: unless-stopped
+    env_file: .env            # see .env.example; never baked into the image
+    ports:
+      - "127.0.0.1:8080:8080" # reachable from this machine only
+    volumes:
+      - data:/data            # the only writable place
+    mem_limit: 1g             # a flood of requests is stopped here, not by the host running out
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:

@@ -1,0 +1,46 @@
+{{/* The public version's own pages. */}}
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.}} - Steam Points Shop Browser</title>
+<link rel="icon" href="/static/logo.svg">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main class="doc">
+<h1>{{.}}</h1>
+{{end}}
+
+{{define "signin-failed"}}{{template "head" "Sign-in did not work"}}<p>{{if .}}Many people are signing in right now. Wait a moment, then try again.{{else}}Nothing has changed. You can go back and try again.{{end}}</p>
+<p><a href="/">Back to Steam Points Shop Browser</a></p>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "privacy"}}{{template "head" "Privacy"}}<p>You can browse without signing in. Sign in through Steam is only for filtering by the games you own.</p>
+<h2>What is kept while you are signed in</h2>
+<ul>
+<li>Your Steam ID, which Steam confirms to this site.</li>
+<li>The ids and names of the games you own, as Steam reports them. Steam gives them only if Game details is Public in your Steam privacy settings.</li>
+<li>One cookie in your browser, a random number that keeps you signed in. Another lasts up to ten minutes while you sign in.</li>
+</ul>
+<p>The site holds this in memory only and never writes it to disk.</p>
+<h2>When it is deleted</h2>
+<p>When you sign out, after 30 days without a visit, or when the site restarts, whichever comes first.</p>
+<h2>What this site never sees or keeps</h2>
+<ul>
+<li>Your Steam password, or anything that could act as you on Steam. You sign in on Steam's own page.</li>
+<li>Analytics or tracking. There are none.</li>
+</ul>
+<h2>Images</h2>
+<p>Item images and the sign-in button load straight from Steam's servers, so Steam sees your browser's requests for them.</p>
+{{if .}}<h2>Contact</h2>
+<p>{{.}}</p>
+{{end}}<p><a href="/">Back to Steam Points Shop Browser</a></p>
+</main>
+</body>
+</html>
+{{end}}
