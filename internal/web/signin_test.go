@@ -405,6 +405,15 @@ func TestAVisitorsRefreshCountsOnceAMinute(t *testing.T) {
 	equal(t, b.steam.HitCount(gamesPath), 2)
 }
 
+func TestAVisitOverPlainHTTPIsSentToHTTPS(t *testing.T) {
+	b := newPublicSite(t, "https://shop.example.com").browser()
+	rec := b.do("GET", "/auth/login?x=1", "X-Forwarded-Proto", "http")
+	equal(t, rec.Code, http.StatusPermanentRedirect)
+	equal(t, rec.Header().Get("Location"), "https://shop.example.com/auth/login?x=1")
+	equal(t, len(b.cookies), 0)
+	equal(t, b.do("GET", "/", "X-Forwarded-Proto", "https").Code, http.StatusOK)
+}
+
 func TestLocalTryOutWorksOverHTTP(t *testing.T) {
 	b := newPublicSite(t, "http://localhost:8099").browser()
 	b.signIn(t)

@@ -81,6 +81,11 @@ func (s *Server) Handler() http.Handler {
 				h.Set("Cache-Control", "private, no-store")
 			}
 			if s.SignIn.HTTPS() {
+				// The tunnel says how the visitor reached it. A forged header only earns a redirect to our own address.
+				if r.Header.Get("X-Forwarded-Proto") == "http" {
+					http.Redirect(w, r, s.SignIn.Origin()+r.URL.RequestURI(), http.StatusPermanentRedirect)
+					return
+				}
 				h.Set("Strict-Transport-Security", "max-age=31536000")
 			}
 		}
