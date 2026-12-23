@@ -1,20 +1,22 @@
-{{/* The public version's own pages. */}}
+{{/* The pages beside the browser itself. */}}
 {{define "head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#171a21">
 <title>{{.}} - Steam Points Shop Browser</title>
 <link rel="icon" href="/static/logo.svg">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+<header class="top"><p class="brand"><a href="/"><img src="/static/logo.svg" alt="" width="24" height="24">Steam Points Shop Browser</a></p></header>
 <main class="doc">
 <h1>{{.}}</h1>
 {{end}}
 
-{{define "signin-failed"}}{{template "head" "Sign-in did not work"}}<p>{{if .}}Many people are signing in right now. Wait a moment, then try again.{{else}}Nothing has changed. You can go back and try again.{{end}}</p>
-<p><a href="/">Back to Steam Points Shop Browser</a></p>
+{{define "message"}}{{template "head" .Title}}<p>{{.Text}}</p>
+<p><a class="btn" href="/">Back to Steam Points Shop Browser</a></p>
 </main>
 </body>
 </html>
@@ -39,8 +41,7 @@
 <p>Item images and the sign-in button load straight from Steam's servers, so Steam sees your browser's requests for them.</p>
 {{if .}}<h2>Contact</h2>
 <p>{{.}}</p>
-{{end}}<p><a href="/">Back to Steam Points Shop Browser</a></p>
-</main>
+{{end}}</main>
 </body>
 </html>
 {{end}}

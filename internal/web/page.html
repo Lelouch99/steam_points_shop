@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#171a21">
 <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
 {{if .NoCatalogue}}<meta http-equiv="refresh" content="30">
-{{end}}<title>Steam Points Shop Browser</title>
+{{end}}<title>{{with .V.Q}}{{.}} - {{end}}Steam Points Shop Browser</title>
 <link rel="preconnect" href="https://shared.fastly.steamstatic.com">
 <link rel="icon" href="/static/logo.svg">
 <link rel="stylesheet" href="/static/app.css">
@@ -31,6 +32,14 @@ The search box is left out of "change": typing has already searched, and the box
 <label class="cell{{if not .CanOwn}} off{{end}}"><span>Owned games{{if .Note}}<span class="foot">{{.Note}}</span>{{end}}</span><input class="tg" id="tg-owned" type="checkbox" role="switch" name="owned" value="1"{{if .OwnedOn}} checked{{end}}{{if not .CanOwn}} disabled{{end}}></label>
 </div>{{if and (not .CanOwn) (not .V.AllGames)}}<input type="hidden" name="owned" value="1">{{end}}{{if and .Public (not .HasProfile)}}
 <a class="signin" href="/auth/login"><img src="https://community.akamai.steamstatic.com/public/images/signinthroughsteam/sits_01.png" alt="Sign in through Steam" width="180" height="35"></a>{{end}}</div>
+<div class="grp"><div class="cells">
+<label class="cell"><span>Steam Items<span class="foot">Sales and events</span></span><input class="tg" id="tg-steam" type="checkbox" role="switch" name="steam" value="1"{{if .V.Steam}} checked{{end}}></label>
+<label class="cell{{if .FeatOff}} off{{end}}" title="Show the latest Steam event first"><span>Featured<span class="foot">{{or .FeatOff "Latest Steam event"}}</span></span><input class="tg" id="tg-feat" type="checkbox" role="switch" name="feat" value="1"{{if .V.Feat}} checked{{end}}{{if .FeatOff}} disabled{{end}}></label>
+<label class="cell"{{if .LastSale}} title="Added since the {{.LastSale}} ended"{{end}}><span>New{{if .LastSale}}<span class="foot">Since the {{.LastSale}}</span>{{end}}</span><input class="tg" id="tg-new" type="checkbox" role="switch" name="new" value="1"{{if .V.New}} checked{{end}}></label>
+</div>{{/* the form does not send a disabled switch, or the orders left out of the toolbar */}}
+{{if and .V.Feat .FeatOff}}<input type="hidden" name="feat" value="1">{{end}}
+{{if not (and .ByGame .Total)}}<input type="hidden" name="gsort" value="{{.V.GSort}}"><input type="hidden" name="gdir" value="{{if .V.GDesc}}desc{{else}}asc{{end}}">{{end}}
+{{if not .Total}}<input type="hidden" name="sort" value="{{.V.Sort}}"><input type="hidden" name="dir" value="{{if .V.Desc}}desc{{else}}asc{{end}}">{{end}}</div>
 <fieldset class="grp"><legend>Type</legend><div class="cells">
 {{range .Types}}<label class="cell{{if not .Count}} none{{end}}"><span>{{.Name}}</span><span class="dim small">{{.Shown}}</span><input id="ty-{{.ID}}" type="checkbox" name="type" value="{{.Name}}"{{if .Checked}} checked{{end}}></label>
 {{end}}</div></fieldset>
@@ -39,26 +48,20 @@ The search box is left out of "change": typing has already searched, and the box
 <label><input id="show-game" type="radio" name="show" value="game"{{if .ByGame}} checked{{end}}><span>Games</span></label>
 <label><input id="show-all" type="radio" name="show" value="all"{{if not .ByGame}} checked{{end}}><span>Items</span></label>
 </div></fieldset>
-<div class="grp"><div class="cells">
-<label class="cell"><span>Steam Items<span class="foot">Sales and events</span></span><input class="tg" id="tg-steam" type="checkbox" role="switch" name="steam" value="1"{{if .V.Steam}} checked{{end}}></label>
-<label class="cell" title="Show the latest Steam event first"><span>Featured</span><input class="tg" id="tg-feat" type="checkbox" role="switch" name="feat" value="1"{{if .V.Feat}} checked{{end}}></label>
-<label class="cell"{{if .NewHint}} title="{{.NewHint}}"{{end}}><span>New</span><input class="tg" id="tg-new" type="checkbox" role="switch" name="new" value="1"{{if .V.New}} checked{{end}}></label>
-</div></div>
-{{if .Changed}}<a class="textbtn" id="reset" href="/" hx-get="/">Reset</a>{{end}}
 {{if .HasProfile}}<button class="textbtn" id="refresh-games" form="rg">Refresh games</button>{{if .Public}}
 <button class="textbtn" id="sign-out" form="so">Sign out</button>{{end}}{{end}}
 <noscript><button class="btn">Apply</button></noscript>
 <button type="button" class="btn done" id="done" data-sheet>{{if .NoCatalogue}}Done{{else}}Show {{.Count}}{{end}}</button>
 </aside>
 <main id="results" tabindex="-1"{{if .ByGame}} class="games"{{end}}>
-<div class="bar"><p class="dim small">{{.Status}}</p><span class="tools"><button type="button" class="fbtn" id="fbtn" data-sheet aria-expanded="false">Filters{{if .NFilters}} ({{.NFilters}}){{end}}</button>
-{{range .Sorters}}{{template "sorter" .}}{{end}}</span></div>
+<div class="bar"><p class="dim small">{{.Status}}</p>{{if .Changed}}<a class="textbtn" id="reset" href="/" hx-get="/">Reset</a>{{end}}<span class="tools"><button type="button" class="fbtn" id="fbtn" data-sheet aria-expanded="false">Filters{{if .NFilters}} ({{.NFilters}}){{end}}</button>
+{{if .Total}}{{range .Sorters}}{{template "sorter" .}}{{end}}{{end}}</span></div>
 {{if .NoCatalogue}}<div class="empty"><h2>Loading catalogue</h2><p class="dim">The first copy from Steam takes about ten minutes.</p></div>
 {{else if not .Total}}<div class="empty"><h2>No matches</h2>
 {{if .InOther}}<p class="dim">{{.InOther}}</p><a class="btn" id="allgames" href="{{.AllGamesURL}}" hx-get="{{.AllGamesURL}}">All games</a>{{end}}
 {{if .SteamIssued}}<p class="dim">{{.SteamIssued}}</p><a class="btn" id="showsteam" href="{{.SteamURL}}" hx-get="{{.SteamURL}}">Steam Items</a>{{end}}
-{{if not (or .InOther .SteamIssued)}}<p class="dim">{{if .NFilters}}Try fewer filters or a shorter search.{{else}}Check the spelling, or try fewer words.{{end}}</p>{{end}}
-{{if .Changed}}<a class="textbtn" id="reset2" href="/" hx-get="/">Reset</a>{{end}}</div>
+{{if not (or .InOther .SteamIssued)}}<p class="dim">{{if .NoSuchGame}}No Items for this game.{{else if .NFilters}}Try fewer filters{{if .V.SearchText}} or a shorter search{{end}}.{{else}}Check the spelling, or try fewer words.{{end}}</p>{{end}}
+</div>
 {{else if .ByGame}}{{template "more" .}}
 {{else}}<div class="grid">{{template "more" .}}</div>{{end}}
 </main>
@@ -74,11 +77,11 @@ The search box is left out of "change": typing has already searched, and the box
 {{if .MoreURL}}<div class="more" hx-get="{{.MoreURL}}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML" hx-select="unset" hx-select-oob="unset" hx-sync="unset" hx-push-url="false" hx-indicator="this"><a class="textbtn" href="{{.MoreURL}}">More</a></div>{{end}}{{end}}
 
 {{/* What to sort by, and an arrow that shows the order and turns it round. */}}
-{{define "sorter"}}<span class="sorter">{{if .Label}}<label class="dim small" for="sel-{{.Name}}">{{.Label}}</label>{{end}}<select id="sel-{{.Name}}" name="{{.Name}}" aria-label="{{.Aria}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{if .Dir}}<input type="hidden" name="{{.DirName}}" value="{{.Dir}}">{{end}}<a class="dirbtn" id="dir-{{.Name}}" href="{{.FlipURL}}" hx-get="{{.FlipURL}}" aria-label="{{if .Desc}}Descending{{else}}Ascending{{end}}" title="{{if .Desc}}Descending{{else}}Ascending{{end}}">{{if .Desc}}&darr;{{else}}&uarr;{{end}}</a></span>{{end}}
+{{define "sorter"}}<span class="sorter">{{if .Labelled}}<label class="dim small" for="sel-{{.Name}}">{{.Of}}</label>{{end}}<select id="sel-{{.Name}}" name="{{.Name}}" aria-label="{{.Aria}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{if .Dir}}<input type="hidden" name="{{.DirName}}" value="{{.Dir}}">{{end}}<a class="dirbtn" id="dir-{{.Name}}" href="{{.FlipURL}}" hx-get="{{.FlipURL}}" aria-label="{{.Of}}: {{if .Desc}}descending. Sort ascending{{else}}ascending. Sort descending{{end}}" title="{{if .Desc}}Descending{{else}}Ascending{{end}}">{{if .Desc}}&darr;{{else}}&uarr;{{end}}</a></span>{{end}}
 
 {{define "sections"}}{{range .Sections}}<section class="sec{{if .Span}} u{{.Span}}{{end}}" id="g{{.AppID}}" aria-label="{{.Game}}">
-<header><h2 title="{{.Game}}">{{.Game}}</h2>{{if .InLibrary}}<span class="own">Owned</span>{{end}}<span class="dim small">{{.Total}}</span>
-{{if or .Open (gt .N 1)}}<a class="textbtn toggle" id="open-{{.AppID}}" href="{{.ToggleURL}}" hx-get="{{.ToggleHX}}" hx-target="#g{{.AppID}}" hx-swap="outerHTML{{if .Open}} show:top{{end}}" hx-select="unset" hx-select-oob="unset" hx-sync="unset" hx-push-url="false" aria-expanded="{{.Open}}">{{if .Open}}Fewer{{else}}All {{.N}}{{end}} &rsaquo;</a>{{end}}</header>
+<header><div class="name"><h2 title="{{.Game}}">{{.Game}}</h2>{{if .InLibrary}}<span class="own">Owned</span>{{end}}{{if .Featured}}<span class="feat">Featured</span>{{end}}</div><span class="dim small">{{.Total}}</span>
+{{if or .Open (gt .N 1)}}<a class="textbtn toggle" id="open-{{.AppID}}" href="{{.ToggleURL}}" hx-get="{{.ToggleHX}}" hx-target="#g{{.AppID}}" hx-swap="outerHTML" hx-select="unset" hx-select-oob="unset" hx-sync="unset" hx-push-url="false" aria-expanded="{{.Open}}">{{if .Open}}Fewer{{else}}All {{.N}} &rsaquo;{{end}}<span class="sr"> in {{.Game}}</span></a>{{end}}</header>
 <div class="grid{{if not .Open}} row{{end}}" data-total="{{.N}}">{{range .Cards}}{{template "card" .}}{{end}}</div>
 </section>
 {{end}}{{end}}

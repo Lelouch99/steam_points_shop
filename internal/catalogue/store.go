@@ -96,6 +96,9 @@ type Store struct {
 	counts map[string]map[string]int
 }
 
+// Featured is the latest Featured Event's app; zero if the catalogue has none.
+func (s *Store) Featured() int64 { return s.featured }
+
 func Open(path string) (*Store, error) {
 	db, err := openDB(path, "ro")
 	if err != nil {

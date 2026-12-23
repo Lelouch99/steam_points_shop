@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"steam_points_shop/internal/catalogue"
 	"steam_points_shop/internal/steamuser"
@@ -59,6 +60,9 @@ const (
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.message(w, http.StatusNotFound, "Page not found", "There is nothing at this address.")
+	})
 	mux.HandleFunc("POST /refresh-games", s.refreshGames)
 	mux.Handle("GET /static/", http.FileServerFS(files))
 	protection := http.NewCrossOriginProtection() // no other site may trigger "refresh my games" or a sign-out
@@ -95,13 +99,11 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// sidebarTypes are always listed; extraTypes only when the catalogue has a match for them.
 var (
-	sidebarTypes = []string{"Game Profile", "Animated Avatar", "Avatar Frame", "Mini Profile", "Animated Sticker", "Background", "Emoticon", "Startup Movie"}
-	extraTypes   = []string{"Chat Effect", "Steam Deck Keyboard", "Seasonal Badge", "Other"}
-	allTypes     = append(slices.Clone(sidebarTypes), extraTypes...)
-	wideTypes    = []string{"Background", "Mini Profile", "Startup Movie"} // 16:9 art gets a double-width tile
-	maxCosts     = []int{500, 1000, 2000, 5000}
+	allTypes = []string{"Game Profile", "Animated Avatar", "Avatar Frame", "Mini Profile", "Animated Sticker", "Background", "Emoticon", "Startup Movie",
+		"Chat Effect", "Steam Deck Keyboard", "Seasonal Badge", "Other"}
+	wideTypes = []string{"Background", "Mini Profile", "Startup Movie"} // 16:9 art gets a double-width tile
+	maxCosts  = []int{500, 1000, 2000, 5000}
 )
 
 // view is everything the page address carries.
@@ -119,6 +121,7 @@ type view struct {
 	GDesc    bool
 	Show     string // game, all
 	AllGames bool   // "Owned games" is off
+	App      int64  // one game's section, opened; 0 for every game
 }
 
 // desc reads a direction, falling back to the usual one for what is sorted.
@@ -169,6 +172,8 @@ func parse(q url.Values) view {
 	v.Desc, v.GDesc = desc(q, "dir", v.Sort != "title"), desc(q, "gdir", v.gamesHighFirst())
 	if q.Get("show") == "all" {
 		v.Show = "all"
+	} else {
+		v.App, _ = strconv.ParseInt(q.Get("app"), 10, 64)
 	}
 	v.AllGames = q.Get("games") == "all" || (q.Has("f") && !q.Has("owned"))
 	return v
@@ -216,6 +221,9 @@ func (v view) URL(extra ...string) string {
 	if v.AllGames {
 		q.Set("games", "all")
 	}
+	if v.App != 0 {
+		q.Set("app", strconv.FormatInt(v.App, 10))
+	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		q.Set(extra[i], extra[i+1])
 	}
@@ -223,6 +231,29 @@ func (v view) URL(extra ...string) string {
 		return "/"
 	}
 	return "/?" + q.Encode()
+}
+
+// SearchText is the text searched for: a single letter searches nothing yet.
+func (v view) SearchText() string {
+	if utf8.RuneCountInString(v.Q) < 2 {
+		return ""
+	}
+	return v.Q
+}
+
+// featOff says what keeps the Featured Event from leading this view, or nothing when it can; the Store applies the same rule.
+func (v view) featOff() string {
+	switch {
+	case !v.Steam:
+		return "Needs Steam Items"
+	case v.SearchText() != "":
+		return "Not in search"
+	case v.Show != "game":
+		return "Games view only"
+	case v.GSort != "name" || v.GDesc:
+		return "Only by Name, A to Z"
+	}
+	return ""
 }
 
 func (v view) filters() int {
@@ -245,6 +276,7 @@ type pageData struct {
 	HasProfile bool   // there is an account, so "refresh my games" makes sense
 	CanOwn     bool   // and Steam returned games for it, so "Owned games" works
 	OwnedOn    bool   // the Owned Games filter is applied to this page
+	FeatOff    string // why the "Featured" switch cannot change this page; empty when it can
 	Note       string // why "Owned games" is disabled
 	Types      []typeRow
 	MaxCosts   []option
@@ -253,12 +285,13 @@ type pageData struct {
 	NFilters   int
 	Changed    bool // anything differs from the default page, so "Reset" is offered
 	Status     string
-	NewHint    string // what New means just now; empty before any Steam Sale has ended
+	LastSale   string // New means added since this Steam Sale ended; empty before any has
 
 	NoCatalogue bool
 	Total       int
 	InOther     string // empty-state offers, already worded
 	SteamIssued string
+	NoSuchGame  bool // one game's page, and neither a search nor a filter is why it is empty
 	AllGamesURL string
 	SteamURL    string
 
@@ -290,11 +323,12 @@ type option struct {
 
 // sorter is one sort control: what to sort by, and a link that turns the order round.
 type sorter struct {
-	Name, Label, Aria string // field name, the word shown beside it, and the full name for a screen reader
-	Options           []option
-	DirName, Dir      string // the direction's field; Dir is set only when it is not the usual one
-	Desc              bool
-	FlipURL           string
+	Name, Of, Aria string // field name, what it orders, and the list's full name for a screen reader
+	Labelled       bool   // Of is also shown beside it
+	Options        []option
+	DirName, Dir   string // the direction's field; Dir is set only when it is not the usual one
+	Desc           bool
+	FlipURL        string
 }
 
 type section struct {
@@ -303,6 +337,7 @@ type section struct {
 	Total     string
 	N         int
 	InLibrary bool
+	Featured  bool // the Featured Event, leading the page
 	Open      bool
 	Span      int    // tiles wide, 1 to 6, when the section is small enough to share a row; else 0
 	ToggleURL string // plain link
@@ -334,9 +369,15 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	ctx, params := r.Context(), r.URL.Query()
 	v := parse(params)
 	hx := r.Header.Get("HX-Request") == "true"
-	withSteam := v
+	everyGame := v
+	everyGame.App = 0
+	withSteam := everyGame
 	withSteam.Steam = true
-	p := pageData{V: v, Public: s.SignIn != nil, NFilters: v.filters(), Changed: v.URL() != "/", AllGamesURL: v.URL("games", "all"), SteamURL: withSteam.URL()}
+	oneSection := hx && v.App != 0 && r.Header.Get("HX-Target") != "wrap" // "All N" and "Fewer" replace only their own section
+	searched := v
+	searched.Q = v.SearchText()
+	p := pageData{V: v, Public: s.SignIn != nil, NFilters: v.filters(), Changed: searched.URL() != "/", FeatOff: v.featOff(),
+		AllGamesURL: everyGame.URL("games", "all"), SteamURL: withSteam.URL()}
 	p.ByGame = v.Show == "game"
 
 	var games steamuser.Games
@@ -364,19 +405,19 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	}
 	var newSince int64 // Items Steam added after the last Steam Sale ended are New
 	if sale, ok := catalogue.LastSteamSale(now()); ok {
-		newSince, p.NewHint = sale.End.Unix(), "Added since the "+sale.Name+" ended"
+		newSince, p.LastSale = sale.End.Unix(), sale.Name
 	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Add("Vary", "HX-Request")
+	h.Add("Vary", "HX-Request, HX-Target")
 	if h.Get("Cache-Control") == "" { // a session has set it already
 		h.Set("Cache-Control", "no-cache")
 	}
 	if p.CanOwn {
 		h.Set("Cache-Control", "private, no-store") // filtered or labelled by one person's Owned Games
 	}
-	if hx && !params.Has("app") && !params.Has("offset") { // "Show all" and "load more" are not new views
+	if hx && !oneSection && !params.Has("offset") { // "All N" and "load more" are not new views
 		h.Set("HX-Push-Url", v.URL())
 	}
 
@@ -387,24 +428,23 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "page", p)
 		return
 	}
-	app, _ := strconv.ParseInt(params.Get("app"), 10, 64)
 	offset, _ := strconv.Atoi(params.Get("offset"))
 	offset = max(offset, 0)
 	folded := params.Has("fold")
 	d := map[bool]string{true: "d"}
-	q := catalogue.Query{Text: v.Q, Types: v.Types, MaxCost: v.Max, Free: v.Free, Steam: v.Steam,
+	q := catalogue.Query{Text: searched.Q, Types: v.Types, MaxCost: v.Max, Free: v.Free, Steam: v.Steam,
 		Sort: v.Sort + d[v.Desc], Games: v.GSort + d[v.GDesc], NewOnly: v.New, NewSince: newSince, Feature: v.Feat,
 		OwnedOnly: p.OwnedOn, Owned: games.IDs, OwnedKey: games.Key(), ByGame: p.ByGame, Offset: offset}
 	if p.ByGame {
-		q.App = app
-		if app == 0 || folded {
+		q.App = v.App
+		if v.App == 0 || folded {
 			q.RowLen = rowLen
 		}
 	}
 	res, err := st.Search(ctx, q)
 	if err != nil {
 		slog.Error("catalogue query failed", "err", err)
-		http.Error(w, "The catalogue could not be read.", http.StatusInternalServerError)
+		s.message(w, http.StatusInternalServerError, "The catalogue could not be read", "Wait a moment, then try again.")
 		return
 	}
 
@@ -413,10 +453,11 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, sec := range res.Sections {
 		sv := section{AppID: sec.AppID, Game: sec.Game, N: sec.Total, Total: plural(sec.Total, "Item"),
-			InLibrary: !p.OwnedOn && slices.Contains(games.IDs, sec.AppID), Open: q.RowLen == 0}
+			InLibrary: !p.OwnedOn && slices.Contains(games.IDs, sec.AppID), Open: q.RowLen == 0,
+			Featured: v.Feat && p.FeatOff == "" && sec.AppID == st.Featured()}
 		id := strconv.FormatInt(sec.AppID, 10)
 		if sv.Open {
-			sv.ToggleURL, sv.ToggleHX = v.URL()+"#g"+id, v.URL("app", id, "fold", "1")
+			sv.ToggleURL, sv.ToggleHX = everyGame.URL()+"#g"+id, v.URL("app", id, "fold", "1")
 		} else {
 			sv.ToggleURL = v.URL("app", id)
 			sv.ToggleHX = sv.ToggleURL
@@ -443,7 +484,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		p.MoreURL = v.URL("offset", strconv.Itoa(offset+step))
 	}
 	switch {
-	case hx && app != 0:
+	case oneSection:
 		s.render(w, "sections", p.more)
 		return
 	case hx && offset > 0:
@@ -465,6 +506,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	if n := res.SteamIssued; n > 0 {
 		p.SteamIssued = commas(n) + " in Steam Items."
 	}
+	p.NoSuchGame = v.App != 0 && searched.Q == "" && p.NFilters == 0
 	p.types(v, res.TypeCounts)
 	p.Updated = st.Updated.Format("2 January 2006")
 	s.render(w, "page", p)
@@ -474,7 +516,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 func (p *pageData) types(v view, counts map[string]int) {
 	for i, t := range allTypes {
 		checked := slices.Contains(v.Types, t)
-		if i < len(sidebarTypes) || counts[t] > 0 || checked {
+		if t != "Other" || counts[t] > 0 || checked { // rows without a match stay, so the controls below keep their place
 			p.Types = append(p.Types, typeRow{i, t, counts[t], checked})
 		}
 	}
@@ -483,14 +525,14 @@ func (p *pageData) types(v view, counts map[string]int) {
 		p.MaxCosts = append(p.MaxCosts, option{strconv.Itoa(m), "Up to " + commas(m), v.Max == m && !v.Free})
 	}
 	dir := map[bool]string{false: "asc", true: "desc"}
-	items := sorter{Name: "sort", Aria: "Sort Items by", DirName: "dir", Desc: v.Desc, FlipURL: v.URL("dir", dir[!v.Desc]),
+	items := sorter{Name: "sort", Of: "Items", Aria: "Sort Items by", DirName: "dir", Desc: v.Desc, FlipURL: v.URL("dir", dir[!v.Desc]),
 		Options: []option{{"cost", "Cost", v.Sort == "cost"}, {"title", "Name", v.Sort == "title"}, {"new", "Date", v.Sort == "new"}}}
 	if v.Desc != (v.Sort != "title") {
 		items.Dir = dir[v.Desc]
 	}
 	if v.Show == "game" { // two controls, so each says what it orders
-		items.Label = "Items"
-		games := sorter{Name: "gsort", Label: "Games", Aria: "Sort games by", DirName: "gdir", Desc: v.GDesc, FlipURL: v.URL("gdir", dir[!v.GDesc]),
+		items.Labelled = true
+		games := sorter{Name: "gsort", Of: "Games", Labelled: true, Aria: "Sort games by", DirName: "gdir", Desc: v.GDesc, FlipURL: v.URL("gdir", dir[!v.GDesc]),
 			Options: []option{{"name", "Name", v.GSort == "name"}, {"count", "Items", v.GSort == "count"}, {"new", "Date", v.GSort == "new"}}}
 		if v.GDesc != v.gamesHighFirst() {
 			games.Dir = dir[v.GDesc]
@@ -504,6 +546,13 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
 		slog.Error("page template failed", "err", err)
 	}
+}
+
+// message answers with a page that says one thing and links back to the opening page.
+func (s *Server) message(w http.ResponseWriter, code int, title, text string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	s.render(w, "message", struct{ Title, Text string }{title, text})
 }
 
 func newCard(it catalogue.Item, v view, showGame bool) card {
@@ -584,14 +633,11 @@ func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Warn("a sign-in did not work", "err", err)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	busy := errors.Is(err, steamuser.ErrBusy)
-	if busy {
-		w.WriteHeader(http.StatusTooManyRequests)
-	} else {
-		w.WriteHeader(http.StatusBadRequest)
+	code, text := http.StatusBadRequest, "Nothing has changed. You can go back and try again."
+	if errors.Is(err, steamuser.ErrBusy) {
+		code, text = http.StatusTooManyRequests, "Many people are signing in right now. Wait a moment, then try again."
 	}
-	s.render(w, "signin-failed", busy)
+	s.message(w, code, "Sign-in did not work", text)
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {

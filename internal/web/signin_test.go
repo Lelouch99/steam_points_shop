@@ -227,7 +227,7 @@ func TestEachCheckOnSteamsAnswer(t *testing.T) {
 			if rec.Code != http.StatusBadRequest || asked != 0 || len(b.cookies) != 0 || b.signedIn() {
 				t.Errorf("HTTP %d, asked Steam %d times, cookies %v", rec.Code, asked, b.cookies)
 			}
-			has(t, rec.Body.String(), "Sign-in did not work", `<a href="/">`)
+			has(t, rec.Body.String(), "Sign-in did not work", `<a class="btn" href="/">`)
 		})
 	}
 }
@@ -427,7 +427,8 @@ func TestPrivacyPage(t *testing.T) {
 	b := newPublicSite(t, "https://shop.example.com").browser()
 	rec := b.do("GET", "/privacy")
 	equal(t, rec.Code, 200)
-	has(t, rec.Body.String(), "Steam ID", "30 days", "restarts", "Game details", "operator@example.com")
+	has(t, rec.Body.String(), "Steam ID", "30 days", "restarts", "Game details", "operator@example.com", `<header class="top"><p class="brand"><a href="/">`)
+	lacks(t, rec.Body.String(), "Back to")
 }
 
 func TestThePrivateVersionHasNoSignIn(t *testing.T) {
@@ -438,7 +439,7 @@ func TestThePrivateVersionHasNoSignIn(t *testing.T) {
 	for _, s := range []site{s, newSite(t, "")} {
 		rec := s.do("GET", "/")
 		lacks(t, rec.Body.String(), "/auth/", "/privacy", "Sign in", "Sign out")
-		equal(t, rec.Header().Get("Vary"), "HX-Request")
+		equal(t, rec.Header().Get("Vary"), "HX-Request, HX-Target")
 		equal(t, rec.Header().Get("Strict-Transport-Security"), "")
 		if csp := rec.Header().Get("Content-Security-Policy"); strings.Contains(csp, "akamai") {
 			t.Errorf("Content-Security-Policy %q", csp)

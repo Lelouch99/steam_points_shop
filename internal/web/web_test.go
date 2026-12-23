@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -105,7 +106,7 @@ func all(body, pattern string) (out []string) {
 
 func cards(body string) []string { return all(body, `<a class="t"[^>]*>([^<]*)</a>`) }
 func headings(body string) []string {
-	return all(body, `<section[^>]*>\s*<header><h2[^>]*>([^<]*)</h2>`)
+	return all(body, `<section[^>]*>\s*<header><div class="name"><h2[^>]*>([^<]*)</h2>`)
 }
 func status(body string) string { return all(body, `<p class="dim small">([^<]*)</p>`)[0] }
 func count(body, itemType string) string {
@@ -181,9 +182,10 @@ func TestSteamIssuedItemsShowUnlessSwitchedOff(t *testing.T) {
 	lacks(t, body, "Counter-Strike") // "Owned games" still governs Game-Linked Items
 	equal(t, count(body, "Seasonal Badge"), "2")
 	off := mySite(t).get(t, "/?steam=0")
-	equal(t, count(off, "Seasonal Badge"), "not listed")
+	equal(t, count(off, "Seasonal Badge"), "0") // stays listed, so the switches below keep their place
+	equal(t, count(off, "Other"), "not listed")
 	equal(t, status(off), "63 Items in 2 games")
-	lacks(t, off, "Steam Deck")
+	lacks(t, off, "Steam Deck</h2>")
 }
 
 func TestItemTypeFilterFindsGameProfilesThroughTheirMembers(t *testing.T) {
@@ -273,7 +275,7 @@ func TestShowAllAndShowFewerForOneGame(t *testing.T) {
 	if n := len(cards(open)); n != 35 {
 		t.Errorf("All returned %d cards, want 35", n)
 	}
-	has(t, open, `<section class="sec" id="g440"`, "Fewer", `href="/#g440"`) // back to the game's heading
+	has(t, open, `<section class="sec" id="g440"`, `Fewer<span class="sr"> in Team Fortress 2</span></a>`, `href="/#g440"`) // back to the game's heading
 	lacks(t, open, "<html", "Hades")
 	again := s.do("GET", "/?app=440&fold=1", "HX-Request", "true").Body.String()
 	if n := len(cards(again)); n != 12 {
@@ -281,6 +283,27 @@ func TestShowAllAndShowFewerForOneGame(t *testing.T) {
 	}
 	// without scripts the same link is a whole page
 	has(t, s.get(t, "/?app=440"), "<html", "35 Items in 1 game", "Fewer")
+}
+
+func TestSortingOnOneGamesPageStaysInThatGame(t *testing.T) {
+	s := mySite(t)
+	body := s.get(t, "/?app=440&type=Emoticon")
+	has(t, body, `href="/?app=440&amp;gdir=desc&amp;type=Emoticon"`, `hx-get="/?app=440&amp;dir=asc&amp;type=Emoticon"`, `href="/?type=Emoticon#g440"`) // "Fewer" goes back to every game
+	// an arrow or a sort list asks for the whole results area, unlike "All N"
+	rec := s.do("GET", "/?app=440&f=1&owned=1&steam=1&feat=1&sort=title", "HX-Request", "true", "HX-Target", "wrap")
+	has(t, rec.Body.String(), `id="wrap"`, "35 Items in 1 game", `<option value="title" selected>`)
+	equal(t, rec.Header().Get("HX-Push-Url"), "/?app=440&sort=title")
+	section := s.do("GET", "/?app=440", "HX-Request", "true", "HX-Target", "g440")
+	lacks(t, section.Body.String(), `id="wrap"`)
+	equal(t, section.Header().Get("HX-Push-Url"), "")
+	lacks(t, s.get(t, "/?app=440&show=all"), "app=440") // the Items view has no single game
+}
+
+func TestTheSearchTextLeadsThePageTitle(t *testing.T) {
+	s := mySite(t)
+	has(t, s.get(t, "/"), "<title>Steam Points Shop Browser</title>")
+	has(t, s.get(t, "/?q=sale"), "<title>sale - Steam Points Shop Browser</title>")
+	has(t, s.get(t, "/?q=%3C%2Ftitle%3E%3Cb%3E"), "<title>&lt;/title&gt;&lt;b&gt; - Steam Points Shop Browser</title>")
 }
 
 func TestSmallGameSectionsShareARow(t *testing.T) {
@@ -296,9 +319,9 @@ func TestSmallGameSectionsShareARow(t *testing.T) {
 func TestTheSortSaysWhatItOrders(t *testing.T) {
 	s := mySite(t)
 	has(t, s.get(t, "/"), `for="sel-gsort">Games</label>`, `aria-label="Sort games by"`, `for="sel-sort">Items</label>`, `aria-label="Sort Items by"`,
-		`href="/?dir=asc" hx-get="/?dir=asc" aria-label="Descending"`, `href="/?gdir=desc" hx-get="/?gdir=desc" aria-label="Ascending"`)
+		`href="/?dir=asc" hx-get="/?dir=asc" aria-label="Items: descending. Sort ascending" title="Descending"`, `href="/?gdir=desc" hx-get="/?gdir=desc" aria-label="Games: ascending. Sort descending" title="Ascending"`)
 	flat := s.get(t, "/?show=all")
-	has(t, flat, `aria-label="Sort Items by"`)
+	has(t, flat, `aria-label="Sort Items by"`, `aria-label="Items: descending. Sort ascending"`)
 	lacks(t, flat, "Sort games by", "<label class=\"dim small\" for=\"sel-sort\"")
 	// an order that is not the usual one for what is sorted travels with the form
 	has(t, s.get(t, "/?dir=asc"), `<input type="hidden" name="dir" value="asc">`)
@@ -436,7 +459,7 @@ func TestNewItemsCarryATagAndCanBeFilteredTo(t *testing.T) {
 	body := s.get(t, "/?new=1")
 	equal(t, status(body), "20 Items in 2 games")
 	equal(t, headings(body), []string{"Steam Winter Sale 2026", "Winter Collection - 2026"})
-	has(t, body, `name="new" value="1" checked`, `title="Added since the Autumn Sale 2026 ended"`, "Filters (1)",
+	has(t, body, `name="new" value="1" checked`, `title="Added since the Autumn Sale 2026 ended"`, `<span class="foot">Since the Autumn Sale 2026</span>`, "Filters (1)",
 		`id="reset" href="/"`, `href="/?dir=asc&amp;new=1"`)
 	equal(t, count(body, "Seasonal Badge"), "1")
 	if n := strings.Count(s.get(t, "/?new=1&show=all"), tag); n != 20 {
@@ -449,7 +472,7 @@ func TestNewItemsCarryATagAndCanBeFilteredTo(t *testing.T) {
 
 	*s.now = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC) // before any Steam Sale on record has ended
 	equal(t, status(s.get(t, "/?new=1")), "0 Items")
-	lacks(t, s.get(t, "/"), tag, "Added since")
+	lacks(t, s.get(t, "/"), tag, "Added since", "Since the")
 }
 
 func TestTheLatestFeaturedEventComesFirst(t *testing.T) {
@@ -457,7 +480,14 @@ func TestTheLatestFeaturedEventComesFirst(t *testing.T) {
 	alphabetical := []string{"Hades", "Steam Deck", "Steam Winter Sale 2026", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"}
 	body := s.get(t, "/")
 	equal(t, headings(body), []string{"Steam Winter Sale 2026", "Hades", "Steam Deck", "Summer Collection - 2024", "Team Fortress 2", "Winter Collection - 2026", "Winter Sale Event 2019"})
-	has(t, body, "All 19", `name="feat" value="1" checked`, `title="Show the latest Steam event first"`)
+	const mark = `<span class="feat">Featured</span>`
+	equal(t, strings.Count(body, mark), 1)
+	has(t, body, `<h2 title="Steam Winter Sale 2026">Steam Winter Sale 2026</h2>`+mark+"</div>")
+	has(t, s.do("GET", "/?app=5612210", "HX-Request", "true").Body.String(), mark) // opened with "All 19", it is still the Featured one
+	for _, unfeatured := range []string{"/?feat=0", "/?q=sale", "/?gdir=desc", "/?gsort=new", "/?type=Seasonal+Badge"} {
+		lacks(t, s.get(t, unfeatured), mark)
+	}
+	has(t, body, "All 19", `<span class="foot">Latest Steam event</span>`, `name="feat" value="1" checked`, `title="Show the latest Steam event first"`)
 	lacks(t, body, "feat=0", ">Reset</a>")
 
 	off := s.get(t, "/?feat=0")
@@ -501,13 +531,143 @@ func TestEveryGameAppearsOnceAcrossPagesBehindTheFeaturedEvent(t *testing.T) {
 
 func TestResetAppearsAfterAnyChangeAndReturnsToTheDefaultPage(t *testing.T) {
 	s := mySite(t)
-	const reset = `id="reset" href="/" hx-get="/">Reset</a>`
+	const reset = `<a class="textbtn" id="reset" href="/" hx-get="/">Reset</a>`
 	lacks(t, s.get(t, "/"), ">Reset</a>", ">Clear</a>")
 	for _, changed := range []string{"/?q=zag", "/?type=Emoticon", "/?max=500", "/?steam=0", "/?new=1", "/?feat=0",
-		"/?show=all", "/?sort=title", "/?dir=asc", "/?gsort=new", "/?gdir=desc", "/?games=all"} {
-		if body := s.get(t, changed); !strings.Contains(body, reset) {
-			t.Errorf("%s: no Reset back to the default page", changed)
+		"/?show=all", "/?sort=title", "/?dir=asc", "/?gsort=new", "/?gdir=desc", "/?games=all", "/?app=440"} {
+		if body := s.get(t, changed); !strings.Contains(body, `</p>`+reset) {
+			t.Errorf("%s: no Reset beside the count", changed)
 		}
 	}
-	has(t, s.get(t, "/?q=nothing+matches+this"), `id="reset2" href="/"`) // in the empty state too
+	has(t, s.get(t, "/?q=nothing+matches+this"), `id="reset" href="/"`) // in the empty state too
+}
+
+// submit sends the page's form as a browser would, with some fields changed, and returns the address it leads to.
+func (s site) submit(t *testing.T, from string, change url.Values) string {
+	t.Helper()
+	fields := url.Values{}
+	for _, tag := range all(s.get(t, from), `(<input [^>]*name="[^>]*>)`) {
+		if !strings.Contains(tag, " disabled") && (strings.Contains(tag, `type="hidden"`) || strings.Contains(tag, " checked")) {
+			fields.Add(all(tag, `name="([^"]*)"`)[0], all(tag, `value="([^"]*)"`)[0])
+		}
+	}
+	for name, values := range change {
+		fields[name] = values
+	}
+	return s.do("GET", "/?"+fields.Encode(), "HX-Request", "true").Header().Get("HX-Push-Url")
+}
+
+func TestTheFeaturedSwitchIsDisabledWhereItCannotActAndKeepsItsValue(t *testing.T) {
+	s := mySite(t)
+	disabled := func(address string) bool {
+		return strings.Contains(all(s.get(t, address), `(id="tg-feat"[^>]*>)`)[0], " disabled")
+	}
+	for _, usable := range []string{"/", "/?feat=0", "/?type=Emoticon", "/?new=1", "/?sort=title", "/?q=a"} {
+		has(t, s.get(t, usable), `<span class="foot">Latest Steam event</span>`)
+		if disabled(usable) {
+			t.Errorf("%s: the Featured switch is disabled", usable)
+		}
+	}
+	for where, reason := range map[string]string{
+		"steam=0": "Needs Steam Items", "steam=0&q=sale&show=all&gsort=new": "Needs Steam Items", // the first thing to change
+		"q=sale": "Not in search", "q=zzzz": "Not in search", "show=all": "Games view only",
+		"gsort=new": "Only by Name, A to Z", "gsort=count": "Only by Name, A to Z", "gdir=desc": "Only by Name, A to Z",
+	} {
+		for _, feat := range []string{"", "&feat=0"} {
+			address := "/?" + where + feat
+			if !disabled(address) {
+				t.Errorf("%s: the Featured switch is not disabled", address)
+			}
+			has(t, s.get(t, address), `<span class="foot">`+reason+`</span>`)
+			lacks(t, s.get(t, address), "Latest Steam event")
+			// another change made there leaves Featured as it was
+			if next := s.submit(t, address, url.Values{"max": {"500"}}); strings.Contains(next, "feat=0") != (feat != "") {
+				t.Errorf("%s: a later change leads to %s", address, next)
+			}
+		}
+	}
+	// there and back
+	for _, start := range []string{"/", "/?feat=0"} {
+		items := s.submit(t, start, url.Values{"show": {"all"}})
+		equal(t, s.submit(t, items, url.Values{"show": {"game"}}), start)
+	}
+}
+
+func TestTheGamesSortSurvivesAVisitToTheItemsView(t *testing.T) {
+	s := mySite(t)
+	for _, sort := range []string{"gsort=count", "gdir=asc&gsort=new", "gdir=desc"} {
+		equal(t, s.submit(t, "/?"+sort+"&show=all", url.Values{"show": {"game"}}), "/?"+sort)
+	}
+}
+
+func TestWithNoResultsTheSortsAreLeftOutButKept(t *testing.T) {
+	s := mySite(t)
+	for _, order := range []string{"", "dir=desc&gdir=asc&gsort=count&sort=title", "gdir=asc&gsort=new&sort=new"} {
+		for _, show := range []string{"", "&show=all"} {
+			address := "/?" + order + show + "&q=zzzz"
+			body := s.get(t, address)
+			lacks(t, body, "<select id=\"sel-sort\"", "<select id=\"sel-gsort\"", `class="dirbtn"`)
+			has(t, body, `<p class="dim small">0 Items</p>`, ">Reset</a>", `id="fbtn"`)
+			parsed, _ := url.ParseQuery(order + show)
+			want := "/"
+			if len(parsed) > 0 {
+				want += "?" + parsed.Encode()
+			}
+			equal(t, s.submit(t, address, url.Values{"q": {""}}), want)
+		}
+	}
+}
+
+func TestAGameWithoutItemsSaysSo(t *testing.T) {
+	s := mySite(t)
+	body := s.get(t, "/?app=999999999")
+	has(t, body, "No matches", "No Items for this game.")
+	lacks(t, body, "Check the spelling")
+	has(t, s.get(t, "/?app=440&q=zzzz"), "Check the spelling")
+	has(t, s.get(t, "/?app=440&type=Chat+Effect"), "Try fewer filters.")
+}
+
+func TestTheAdviceNamesTheSearchOnlyWhenThereIsOne(t *testing.T) {
+	s := mySite(t)
+	for address, advice := range map[string]string{
+		"/?app=440&type=Chat+Effect":        "Try fewer filters.",
+		"/?app=440&type=Chat+Effect&q=a":    "Try fewer filters.", // one letter searches nothing
+		"/?app=440&type=Chat+Effect&q=zzzz": "Try fewer filters or a shorter search.",
+		"/?q=zzzz":                          "Check the spelling, or try fewer words.",
+	} {
+		has(t, s.get(t, address), "No matches", `<p class="dim">`+advice+`</p>`)
+	}
+}
+
+func TestOneLetterSearchesNothing(t *testing.T) {
+	s := mySite(t)
+	body := s.get(t, "/?q=a")
+	equal(t, headings(body), headings(s.get(t, "/")))
+	has(t, body, `<span class="feat">Featured</span>`, `value="a"`)
+	lacks(t, body, ">Reset</a>")
+	has(t, s.get(t, "/?q=a&new=1"), ">Reset</a>")
+}
+
+func TestAWrongAddressAndAnUnreadableCatalogueGetAPageWithAWayBack(t *testing.T) {
+	check := func(rec *httptest.ResponseRecorder, code int, title string) {
+		t.Helper()
+		if rec.Code != code || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Errorf("%s: HTTP %d, %s", title, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		has(t, rec.Body.String(), "<title>"+title+" - Steam Points Shop Browser</title>", `<header class="top"><p class="brand"><a href="/">`, `<a class="btn" href="/">Back to Steam Points Shop Browser</a>`)
+	}
+	check(mySite(t).do("GET", "/nope"), http.StatusNotFound, "Page not found")
+
+	store := testStore(t)
+	store().Close()
+	srv := &web.Server{Store: store, Identity: fakeIdentity(""), Library: &fakeLibrary{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	check(rec, http.StatusInternalServerError, "The catalogue could not be read")
+}
+
+func TestSidebarOrder(t *testing.T) {
+	aside := all(mySite(t).get(t, "/"), `(?s)<aside(.*)</aside>`)[0]
+	equal(t, all(aside, `id="(tg-\w+|ty-0|sel-max|show-game|refresh-games)"`),
+		[]string{"tg-owned", "tg-steam", "tg-feat", "tg-new", "ty-0", "sel-max", "show-game", "refresh-games"})
 }
